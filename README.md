@@ -28,11 +28,21 @@ Batch evaluation output (one row per second of video):
 matlab -batch "addpath('backend'); evaluateOffline('data/videos/clip1.mp4', 'shared/config.json', 'eval.csv')"
 ```
 
-Unit and integration tests:
+Unit and integration tests (prints a per-file summary; exits with a non-zero code if
+any test fails):
 
 ```
-matlab -batch "addpath('backend'); assertSuccess(runtests('backend/tests'))"
+matlab -batch "addpath('backend/tests'); runAllTests"
 ```
+
+All tests use synthetic videos and frames generated on the fly; none needs a real
+clip. The SPEC section 10 unit tests are:
+
+| SPEC 10 requirement | Test |
+|---|---|
+| Rectangles of known area give occupancy within 1% | `test_occupancy/testRectanglesThroughPipelineWithinOnePercent` |
+| Hysteresis and dwell behave as specified | `test_classify` (first label, hysteresis, dwell tests) |
+| Background stops absorbing a stationary rectangle when `occS > slow_above_occ` | `test_bg/testStationaryVehicleAbsorbedSlowerInJam` |
 
 ## Implementation notes
 
