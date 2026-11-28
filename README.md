@@ -43,3 +43,50 @@ and recorded here.
   always write `[frame, ok, src] = getFrame(src, cfg)`. Two-output calls still work.
 - **A frame decode error** in FILE mode returns `ok = false` and issues warning
   `traffic:source:readFailed`.
+
+### Background and foreground
+
+- **`bg.gray` is `single` (0-255 scale), not the SPEC's `uint8`.** With `uint8` the
+  running average `(1-a)*bg + a*g` rounds back to the old value unless
+  `|g - bg| >= 0.5/a`: 50 gray levels at `alpha = 0.01` and 250 at `alpha_slow = 0.002`.
+  The background would then never adapt. `bg.rgb` is `single` on the same 0-255 scale.
+- **`buildBackground` returns `[bg, src]` and takes an optional `onProgress(p)`
+  callback.** It returns `src` for the same reason as `getFrame`. The SPEC says it
+  writes `state=bootstrapping` to `status.json`; the status writer comes later, so
+  the main loop will pass a callback that writes it.
+- **Bootstrap sampling (FILE mode)**: the first sample is the next frame, then one
+  sample every `round(fps * bootstrap_interval_s)` frames. If a non-looping video ends
+  first, the frames collected so far are used and warning
+  `traffic:background:fewFrames` is issued. No minimum count is defined in the SPEC,
+  so the build fails only when no frame could be read.
+- **Automatic reset is split in two.** SPEC 5.3 puts the reset in `updateBackground`,
+  but that function has no access to the video source. `updateBackground` only
+  detects the condition (ROI foreground fraction `> reset_roi_frac` for at least
+  `reset_after_s`) and sets `state.bg.resetRequested`. `recalibrateBackground` does
+  the rebuild, both for that flag and for the `recalibrate` command. It builds the
+  new model separately and only swaps it in on success, and it clears the trigger
+  either way so a failed rebuild is not retried on every frame.
+- **`updateBackground` takes an optional 8th argument `tNow`** (seconds), which the
+  reset timer needs. Without it the reset check is skipped.
+- **The update protection radius is fixed at 3 px**, as SPEC 5.3 writes it
+  (`strel('disk',3)`). It is a named constant in `initState.m`, not a config field.
+- **Shadow suppression lives in `removeShadows.m`**, called from `detectForeground`
+  as SPEC 5 describes, so it can be tested on its own. "Below `shadow_hs_tol`" is
+  implemented as strict `<`; the V ratio bounds are inclusive.
+- **`detectForeground` returns `[fg, info]`.** `info` holds the difference image, the
+  threshold used, the Otsu value before the floor, the mask before shadow removal and
+  the shadow mask, for debugging.
+
+### Known limitations (to check on real footage)
+
+- **Gray vehicles can be removed as shadows.** On a gray road, a gray vehicle whose
+  brightness is between `shadow_v_lo` and `shadow_v_hi` of the road has the same hue
+  and saturation as a shadow, so the HSV test cannot tell them apart. Vehicles darker
+  than `shadow_v_lo` (0.4) times the road are kept. Hue is also unreliable at low
+  saturation. Measure this on real clips in the ablation (SPEC 10).
+- **Automatic reset during a real jam.** If a jam covers more than 80% of the ROI for
+  2 s, the background is rebuilt with stopped vehicles in it. Gaps between vehicles
+  usually keep occupancy below that, but this needs checking on heavy-traffic footage.
+- **`adapthisteq` is local and content-dependent.** A vehicle entering a tile changes
+  the enhanced road values around it, which can add false foreground next to
+  vehicles. This is part of the contrast ablation.
