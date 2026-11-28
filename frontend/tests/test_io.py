@@ -52,6 +52,20 @@ class IoTest(unittest.TestCase):
         self.assertTrue(str(df["timestamp"].dtype).startswith("datetime64"))
         self.assertIsNone(io.read_history(self.shared / "missing.csv"))
 
+    def test_read_history_tail_of_long_file(self):
+        p = self.shared / "history_long.csv"
+        rows = ["timestamp,frame_idx,occupancy_raw,occupancy_smooth,label,blob_count,fps"]
+        rows += [f"2026-11-28T10:{i // 3600 % 60:02d}:{i % 60:02d},{i},{i % 50}.25,{i % 40}.75,LOW,3,8.12"
+                 for i in range(30000)]                         # about 8 hours at one row per second
+        p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        df = io.read_history(p, last_n=300)
+        self.assertEqual(len(df), 300)
+        self.assertEqual(df["frame_idx"].iloc[0], 29700)
+        self.assertEqual(df["frame_idx"].iloc[-1], 29999)
+        self.assertEqual(list(df.columns)[:3], ["timestamp", "frame_idx", "occupancy_raw"])
+        full = io.read_history(p)
+        self.assertEqual(len(full), 30000, "without last_n the whole file is read")
+
     def test_archive_outputs(self):
         self.assertIsNone(io.archive_outputs(self.shared), "nothing to archive")
         (self.shared / "status.json").write_text(json.dumps({"run_id": "run_x"}), encoding="utf-8")

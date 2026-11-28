@@ -11,7 +11,7 @@ import streamlit as st
 from lib import config as C
 from lib import io
 from lib.process import grabber_type
-from lib.ui import exit_text, get_manager, label_badge
+from lib.ui import exit_text, get_manager, label_badge, leftover_banner
 
 REFRESH_S = 0.5            # SPEC 7.1: fragment refreshes every 0.5 s
 STALE_AFTER_S = 5          # SPEC 7.1: warn if status.timestamp is older than this
@@ -101,9 +101,10 @@ def recalibrate():
     st.toast("Rebuilding the background...")
 
 
+pending_leftovers = leftover_banner(pm)
 running = pm.is_running()
 c1, c2, c3, c4 = st.columns([1, 1, 1.3, 4])
-c1.button("Start", type="primary", on_click=start, disabled=running, width="stretch")
+c1.button("Start", type="primary", on_click=start, disabled=running or pending_leftovers, width="stretch")
 c2.button("Stop", on_click=stop, disabled=not (running or pm.grabber_running()), width="stretch")
 c3.button("Recalibrate", on_click=recalibrate, disabled=not running, width="stretch",
           help="Rebuild the background model (for example after a lighting change).")
@@ -179,7 +180,7 @@ def live_view():
     died = pm.proc is not None and not now_running and state not in ("stopped", "ended", "error")
     # status.json says a run is active but no backend is running and this server
     # never started one (for example after a Streamlit restart): a stale file.
-    leftover = pm.proc is None and not now_running and state in active_states
+    leftover = pm.proc is None and not now_running and state in active_states and not pm.leftovers
     if pm.proc is not None and not now_running and pm.grabber_running():
         pm.stop_grabber()        # nothing reads the frames any more; would also block the next Start
 

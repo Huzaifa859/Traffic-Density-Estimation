@@ -61,10 +61,37 @@ def read_json(path: Path) -> dict | None:
     return None
 
 
+TAIL_BYTES_PER_ROW = 120      # history.csv rows are about 60 bytes; read generously
+
+
+def _read_tail(path: Path, last_n: int) -> bytes | None:
+    """Header line plus roughly the last last_n lines, without reading the whole file.
+
+    The Live Monitor asks for the last 300 rows twice a second; on a long run
+    history.csv keeps growing, so only its end is read.
+    """
+    want = (last_n + 2) * TAIL_BYTES_PER_ROW
+    for _ in range(RETRIES):
+        try:
+            with open(path, "rb") as f:
+                header = f.readline()
+                size = f.seek(0, os.SEEK_END)
+                if size <= len(header) + want:
+                    f.seek(0)
+                    return f.read()
+                f.seek(size - want)
+                chunk = f.read()
+            parts = chunk.split(b"\n", 1)                      # drop the partial first line
+            return header + (parts[1] if len(parts) == 2 else b"")
+        except (FileNotFoundError, PermissionError):
+            time.sleep(RETRY_DELAY_S)
+    return None
+
+
 def read_history(path: Path = HISTORY_PATH, last_n: int | None = None) -> pd.DataFrame | None:
     """history.csv as a DataFrame (optionally only the last rows), or None."""
     for _ in range(RETRIES):
-        data = read_bytes(path)
+        data = _read_tail(path, last_n) if last_n else read_bytes(path)
         if data is None:
             return None
         try:

@@ -1,5 +1,6 @@
 """ProcessManager tests with a fake MATLAB (a .cmd launching a Python child, like matlab.exe)."""
 import json
+import os
 import sys
 import textwrap
 import time
@@ -87,9 +88,54 @@ class ProcessManagerTest(unittest.TestCase):
             self.assertEqual(self.pm.stop(), "forced")
         self.assertFalse(self.pm.is_running())
 
+    def test_leftover_backend_found_by_a_new_manager_and_adopted(self):
+        # Server 1 starts the backend; server 2 (a restart) finds it and keeps it.
+        self.pm.start()
+        self.assertTrue(self.wait_state("running"))
+        reg = io.read_json(process.REGISTRY_PATH)
+        self.assertEqual(reg["backend"]["pid"], self.pm.proc.pid)
+        restarted = process.ProcessManager(str(self.exe))
+        self.assertIn("backend", restarted.leftovers)
+        self.assertIn("MATLAB backend", restarted.leftover_summary()[0])
+        self.assertFalse(restarted.is_running(), "not managed until adopted")
+        restarted.adopt_leftovers()
+        self.assertTrue(restarted.is_running())
+        self.assertIsNone(restarted.exit_code(), "exit code of an adopted process is unknown")
+        self.assertEqual(restarted.stop(), "clean")
+        self.assertFalse(self.pm.is_running(), "the same process really stopped")
+        self.assertNotIn("backend", io.read_json(process.REGISTRY_PATH) or {})
+        self.assertEqual(process.ProcessManager(str(self.exe)).leftovers, {}, "nothing left over")
+
+    def test_stop_leftovers_forces_unresponsive_backend(self):
+        with mock.patch.dict("os.environ", {"FAKE_IGNORE_STOP": "1"}):
+            self.pm.start()
+        self.assertTrue(self.wait_state("running"))
+        restarted = process.ProcessManager(str(self.exe))
+        with mock.patch.object(process, "STOP_WAIT_S", 0.5), mock.patch.object(process, "EXIT_GRACE_S", 0.5):
+            restarted.stop_leftovers()
+        self.assertFalse(self.pm.is_running(), "killed although it ignored the stop command")
+        self.assertEqual(restarted.leftovers, {})
+
+    def test_reused_pid_is_not_a_leftover(self):
+        # A registry entry whose pid now belongs to another process (different start time).
+        me = process.process_start_time(os.getpid())
+        io.write_text_atomic(process.REGISTRY_PATH, json.dumps(
+            {"backend": {"pid": os.getpid(), "start": me - 1, "started_at": "x"}}))
+        pm = process.ProcessManager(str(self.exe))
+        self.assertEqual(pm.leftovers, {})
+        self.assertNotIn("backend", io.read_json(process.REGISTRY_PATH) or {}, "stale entry removed")
+
     def test_recalibrate_needs_running_backend(self):
         with self.assertRaises(RuntimeError):
             self.pm.recalibrate()
+
+
+class ProcessStartTimeTest(unittest.TestCase):
+    def test_running_and_dead(self):
+        self.assertIsNotNone(process.process_start_time(os.getpid()))
+        p = __import__("subprocess").Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        self.assertIsNone(process.process_start_time(p.pid))
 
 
 class FindMatlabTest(unittest.TestCase):

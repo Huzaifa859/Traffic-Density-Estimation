@@ -385,6 +385,50 @@ appeared in no log or status file. Not yet tested with a real phone.
   scores, the confusion matrix and the sweep, and the sweep's best pair (6% / 9%) was
   exactly the rule used to make those labels. No real ground truth exists yet.
 
+### Robustness (M7)
+
+- **Background reset, stale-backend warning, killed-MATLAB error and restart** were
+  already in place (M1, M4 and the end-to-end check).
+- **Leftover processes after a Streamlit restart** (SPEC 7.2): every process the app
+  starts (MATLAB backend, grabber, offline evaluation) is recorded in
+  `shared/processes.json` with its PID and exact start time. A restarted server
+  checks those entries; a process is only treated as a leftover if it is still
+  running with the same start time (Windows reuses PIDs), and stale entries are
+  removed. The Live Monitor and Evaluation pages then show the leftovers with two
+  buttons: **Keep watching** (the app takes them over: Stop, Recalibrate and the crash
+  check work as before; their exit code is unknown) or **Stop them** (backend stopped
+  cleanly first, then the grabber; forced if they do not exit). Start is disabled until
+  one is chosen, so a second MATLAB is never started next to the first.
+- **history.csv is read from its end.** The Live Monitor needs the last 300 rows twice
+  a second; it now reads only about the last 36 KB instead of the whole file, which
+  grows by one row per second.
+
+**M7 acceptance.** Soak test, 30 minutes on the full live path: a local MJPEG
+stand-in for the IP Webcam app streaming clip1.mp4 in a loop -> grabber (10 fps) ->
+MATLAB LIVE mode, with the Live Monitor open in the browser throughout, sampled
+every 10 s. The camera was taken down twice (20 s at minute 10, 60 s at minute 20).
+
+| Measure | Result |
+|---|---|
+| Backend state | `running` in all 180 samples; 11,359 frames; MATLAB never exited |
+| FPS (end to end, excluding the outages) | median 6.8, minimum 5.1, never below 5 |
+| status.json freshness | at most 1.2 s old, including during the outages |
+| Memory | MATLAB 1.33-1.40 GB, flat (slightly lower at the end); Python about 320 MB, flat |
+| Stream drops | "reconnecting" plus "No new frames..." during each outage, then back to connected and processing on its own |
+
+After the 60 s outage, frames resumed up to about 30 s after the camera came back:
+the grabber's reconnect wait doubles (1, 2, 4 ... s) up to the SPEC's 30 s cap, so a
+long outage means a slower return. Lowering the cap would be a SPEC change.
+
+Restart test: Streamlit was started as its own process, a live run was started from
+the browser, then only Streamlit was killed. MATLAB and the grabber kept running (the
+backend kept processing). A new server showed the leftover banner (both processes with
+PID and start time, Start disabled); **Keep watching** took the run over, and **Stop**
+then ended both cleanly (state stopped, ingest ended, registry empty, no processes left).
+Note: stopping the server from the Claude preview pane kills its whole process tree,
+so leftovers cannot happen there; they can when Streamlit itself crashes or its
+`run.bat` window is closed, which is what this test reproduced.
+
 ### End-to-end check before M6
 
 The whole app was exercised in the browser (Setup validation, Start/Stop in file and

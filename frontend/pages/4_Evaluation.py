@@ -11,10 +11,11 @@ import streamlit as st
 from lib import config as C
 from lib import io
 from lib import metrics as M
-from lib.ui import exit_text, get_manager
+from lib.ui import exit_text, get_manager, leftover_banner
 
 st.title("Evaluation")
 pm = get_manager()
+pending_leftovers = leftover_banner(pm)
 current_cfg, cfg_problems = C.load()
 
 st.markdown(
@@ -37,7 +38,7 @@ if mode == "Run an offline evaluation":
         st.caption("Runs backend/evaluateOffline with the current Setup settings (ROI, thresholds, "
                    "everything except the source). It processes the whole clip and takes about "
                    "as long as the clip plays, plus MATLAB startup. Results are saved in shared/runs.")
-        busy = pm.eval_running() or pm.is_running()
+        busy = pm.eval_running() or pm.is_running() or pending_leftovers
         if pm.is_running():
             st.caption("Stop the Live Monitor run first; both use MATLAB and would slow each other down.")
         if st.button("Run evaluation", type="primary", disabled=busy or bool(cfg_problems)):

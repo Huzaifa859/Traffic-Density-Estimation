@@ -88,6 +88,85 @@ def _tail(path: Path, n: int) -> str:
         return ""
 
 
+# ---------------------------------------------------------------- registry
+# shared/processes.json records the processes this app started (pid + exact
+# start time), so a restarted Streamlit server can find ones still running
+# (SPEC 7.2). The start time guards against Windows reusing a pid.
+REGISTRY_PATH = io.SHARED / "processes.json"
+KIND_LABELS = {"backend": "MATLAB backend", "grabber": "live grabber", "eval": "offline evaluation"}
+_WIN_EPOCH_OFFSET_S = 11644473600          # FILETIME counts from 1601-01-01
+
+
+def process_start_time(pid: int) -> int | None:
+    """Creation time of a running process (Windows FILETIME), None if it is not running."""
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return 0
+        except OSError:
+            return None
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    handle = k32.OpenProcess(0x1000, False, int(pid))        # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:   # STILL_ACTIVE
+            return None
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            return None
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _read_registry() -> dict:
+    return io.read_json(REGISTRY_PATH) or {}
+
+
+def _register(kind: str, proc: subprocess.Popen, **extra) -> None:
+    reg = _read_registry()
+    reg[kind] = {"pid": proc.pid, "start": process_start_time(proc.pid),
+                 "started_at": time.strftime("%Y-%m-%d %H:%M:%S"), **extra}
+    io.write_text_atomic(REGISTRY_PATH, json.dumps(reg, indent=2))
+
+
+def _unregister(kind: str) -> None:
+    reg = _read_registry()
+    if kind in reg:
+        del reg[kind]
+        io.write_text_atomic(REGISTRY_PATH, json.dumps(reg, indent=2))
+
+
+class AdoptedProcess:
+    """A process started by an earlier server, found through the registry.
+
+    Has the parts of the Popen interface the manager uses (pid, poll, wait),
+    so stop / kill work the same way. Its exit code is unknown.
+    """
+    adopted = True
+
+    def __init__(self, pid: int, start: int):
+        self.pid = pid
+        self.start = start
+
+    def poll(self):
+        return None if process_start_time(self.pid) == self.start else -999
+
+    def wait(self, timeout: float | None = None):
+        end = None if timeout is None else time.time() + timeout
+        while self.poll() is None:
+            if end is not None and time.time() > end:
+                raise subprocess.TimeoutExpired("adopted process", timeout)
+            time.sleep(0.1)
+        return self.poll()
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     # matlab.exe is a launcher with child processes; kill the whole tree.
     if sys.platform == "win32":
@@ -114,13 +193,57 @@ class ProcessManager:
         self._grabber_logs: list = []
         self._eval_logs: list = []
         self.started_at: float | None = None
+        self.leftovers = self._find_leftovers()
+
+    # ========================================================== leftovers
+    def _find_leftovers(self) -> dict:
+        """Registered processes from an earlier server that are still running.
+
+        Entries whose process has ended (or whose pid now belongs to another
+        process) are removed from the registry.
+        """
+        found, reg = {}, _read_registry()
+        for kind, info in list(reg.items()):
+            start = info.get("start")
+            if start is not None and process_start_time(int(info.get("pid", 0))) == start:
+                found[kind] = info
+            else:
+                _unregister(kind)
+        return found
+
+    def leftover_summary(self) -> list[str]:
+        return [f"{KIND_LABELS.get(k, k)} (PID {v['pid']}, started {v.get('started_at', '?')})"
+                for k, v in self.leftovers.items()]
+
+    def adopt_leftovers(self) -> None:
+        """Keep the leftover processes and manage them as if this server had started them."""
+        for kind, info in self.leftovers.items():
+            p = AdoptedProcess(int(info["pid"]), info["start"])
+            if kind == "backend":
+                self.proc = p
+            elif kind == "grabber":
+                self.grabber = p
+            elif kind == "eval":
+                self.eval_proc = p
+                self.eval_dir = Path(info["dir"]) if info.get("dir") else None
+                self.eval_started = time.time()
+        self.leftovers = {}
+
+    def stop_leftovers(self) -> None:
+        """Stop the leftover processes (backend cleanly first, then the grabber)."""
+        self.adopt_leftovers()
+        self.stop()
+        self.stop_grabber()
+        self.cancel_eval()
 
     # ============================================================ backend
     def is_running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
     def exit_code(self) -> int | None:
-        return None if self.proc is None else self.proc.poll()
+        if self.proc is None or getattr(self.proc, "adopted", False):
+            return None
+        return self.proc.poll()
 
     def stderr_tail(self, n: int = 15) -> str:
         return _tail(LOG_DIR / "backend_stderr.txt", n)
@@ -144,11 +267,13 @@ class ProcessManager:
             cwd=str(io.ROOT), stdout=out, stderr=err, stdin=subprocess.DEVNULL,
             creationflags=self._flags())
         self.started_at = time.time()
+        _register("backend", self.proc)
 
     def stop(self) -> str:
         """Stop the backend; returns how it ended ('clean', 'forced' or 'not running')."""
         if not self.is_running():
             self._close(self._logs)
+            _unregister("backend")
             return "not running"
         io.write_command("stop")
         deadline = time.time() + STOP_WAIT_S
@@ -167,6 +292,7 @@ class ProcessManager:
             how = "forced"
             _kill_tree(self.proc)
         self._close(self._logs)
+        _unregister("backend")
         return how
 
     def recalibrate(self) -> None:
@@ -179,7 +305,9 @@ class ProcessManager:
         return self.grabber is not None and self.grabber.poll() is None
 
     def grabber_exit_code(self) -> int | None:
-        return None if self.grabber is None else self.grabber.poll()
+        if self.grabber is None or getattr(self.grabber, "adopted", False):
+            return None
+        return self.grabber.poll()
 
     def grabber_stderr_tail(self, n: int = 10) -> str:
         return _tail(LOG_DIR / "grabber_stderr.txt", n)
@@ -209,6 +337,7 @@ class ProcessManager:
         env = dict(os.environ, OPENCV_LOG_LEVEL="SILENT", OPENCV_FFMPEG_LOGLEVEL="-8")
         self.grabber = subprocess.Popen(cmd, cwd=str(io.ROOT), stdout=out, stderr=err,
                                         stdin=subprocess.DEVNULL, env=env, creationflags=self._flags())
+        _register("grabber", self.grabber)
 
     def wait_for_frame(self, timeout: float = FIRST_FRAME_TIMEOUT_S) -> bool:
         """True once the grabber has published a frame (latest.json exists), within timeout."""
@@ -225,6 +354,7 @@ class ProcessManager:
         """Ask the grabber to stop (ingest.stop), then terminate it if needed."""
         if not self.grabber_running():
             self._close(self._grabber_logs)
+            _unregister("grabber")
             return "not running"
         io.INGEST_STOP_PATH.parent.mkdir(parents=True, exist_ok=True)
         io.INGEST_STOP_PATH.write_text("stop", encoding="utf-8")
@@ -236,6 +366,7 @@ class ProcessManager:
             _kill_tree(self.grabber)
         io.INGEST_STOP_PATH.unlink(missing_ok=True)
         self._close(self._grabber_logs)
+        _unregister("grabber")
         return how
 
     def ingest_problem(self) -> str:
@@ -309,12 +440,14 @@ class ProcessManager:
                                           stderr=err, stdin=subprocess.DEVNULL, creationflags=self._flags())
         self.eval_dir = run_dir
         self.eval_started = time.time()
+        _register("eval", self.eval_proc, dir=str(run_dir))
         return run_dir
 
     def cancel_eval(self) -> None:
         if self.eval_running():
             _kill_tree(self.eval_proc)
         self._close(self._eval_logs)
+        _unregister("eval")
 
     # ============================================================ helpers
     @staticmethod
