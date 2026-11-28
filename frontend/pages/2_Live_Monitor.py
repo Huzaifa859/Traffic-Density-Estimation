@@ -103,6 +103,40 @@ def recalibrate():
 
 pending_leftovers = leftover_banner(pm)
 running = pm.is_running()
+
+
+def video_picker() -> None:
+    """Choose which video to run (file source), with that video's own road area."""
+    videos = [p.relative_to(io.ROOT).as_posix() if p.is_relative_to(io.ROOT) else str(p)
+              for p in io.list_videos()]
+    if not videos:
+        return
+    current = str(cfg["source"]["path"])
+    live = cfg["source"]["mode"] == "live"
+    options = ([LIVE_OPTION] if live else []) + videos
+    if not live and current not in videos:
+        options = [current] + videos                     # a file chosen in Setup outside data/videos
+    choice = st.selectbox(
+        "Video", options, index=0 if live else options.index(current),
+        disabled=running or pm.grabber_running(),
+        help="Videos in data/videos. Each video keeps the road area last saved for it; "
+             "live sources are set up in Setup. Stop the run to switch.")
+    if choice in (LIVE_OPTION, current):
+        return
+    new, found = C.switch_video(cfg, choice)
+    C.save(new)
+    st.session_state.video_notice = (
+        None if found else
+        f"No road area has been saved for {Path(choice).name} yet, so the previous one is used and "
+        "probably does not fit this camera view. Open Setup to draw one.")
+    st.rerun()
+
+
+LIVE_OPTION = "Live source (set in Setup)"
+video_picker()
+if st.session_state.get("video_notice") and cfg["source"]["mode"] == "file" \
+        and C.roi_for(cfg["source"]["path"]) is None:
+    st.warning(st.session_state.video_notice)
 c1, c2, c3, c4 = st.columns([1, 1, 1.3, 4])
 c1.button("Start", type="primary", on_click=start, disabled=running or pending_leftovers, width="stretch")
 c2.button("Stop", on_click=stop, disabled=not (running or pm.grabber_running()), width="stretch")

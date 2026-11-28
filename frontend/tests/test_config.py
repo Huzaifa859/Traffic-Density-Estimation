@@ -132,6 +132,49 @@ class SaveLoadTest(unittest.TestCase):
         self.assertNotIn("junk", cfg)
 
 
+class RoiPerVideoTest(unittest.TestCase):
+    def setUp(self):
+        C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+
+    def tearDown(self):
+        C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+
+    def test_remember_and_switch(self):
+        cfg = C.defaults()
+        cfg["source"]["path"] = "data/videos/a.mp4"
+        roi_a = {"x": [0, 1, 1, 0], "y": [0.5, 0.5, 1, 1]}
+        cfg["roi"] = roi_a
+        # switching to a video without a saved road area keeps the ROI, but remembers A's first
+        new, found = C.switch_video(cfg, "data/videos/b.mp4")
+        self.assertFalse(found)
+        self.assertEqual(new["source"], {"mode": "file", "path": "data/videos/b.mp4", "loop": True})
+        self.assertEqual(new["roi"], roi_a)
+        self.assertEqual(C.roi_for("data/videos/a.mp4"), roi_a)
+        self.assertIsNone(C.roi_for("data/videos/b.mp4"), "nothing saved for b yet")
+        # the user draws b's road area in Setup and saves (remember=True)
+        roi_b = {"x": [0.2, 0.8, 0.5], "y": [0.3, 0.3, 0.9]}
+        new["roi"] = roi_b
+        C.save(new, TEST_ROOT / "shared" / "cfg_roi.json", remember=True)
+        # switching back and forth restores each video's own road area
+        back, found = C.switch_video(new, "data/videos/a.mp4")
+        self.assertTrue(found)
+        self.assertEqual(back["roi"], roi_a)
+        again, found = C.switch_video(back, "data/videos/b.mp4")
+        self.assertTrue(found)
+        self.assertEqual(again["roi"], roi_b)
+        (TEST_ROOT / "shared" / "cfg_roi.json").unlink(missing_ok=True)
+
+    def test_save_does_not_remember_by_default(self):
+        cfg = C.defaults()
+        C.save(cfg, TEST_ROOT / "shared" / "cfg_roi2.json")
+        self.assertIsNone(C.roi_for(cfg["source"]["path"]))
+        (TEST_ROOT / "shared" / "cfg_roi2.json").unlink(missing_ok=True)
+
+    def test_paths_with_backslashes_match(self):
+        C.remember_roi(r"data\videos\c.mp4", {"x": [0, 1, 0.5], "y": [0, 0, 1]})
+        self.assertIsNotNone(C.roi_for("data/videos/c.mp4"))
+
+
 class HelpersTest(unittest.TestCase):
     def test_clean_number(self):
         p = {(q.section, q.key): q for q in C.PARAMS}

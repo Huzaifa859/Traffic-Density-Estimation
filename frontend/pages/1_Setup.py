@@ -85,6 +85,7 @@ if saved_problems:
 if "roi_pts" not in st.session_state:
     st.session_state.roi_pts = roi_from_cfg(saved)
     st.session_state.last_click = None
+    st.session_state.roi_source = str(saved["source"]["path"])
 
 def saved_label(cfg: dict) -> str:
     if cfg["source"]["mode"] == "file":
@@ -146,6 +147,18 @@ else:
 for msg in source_problems:
     st.error(msg)
 
+# Each video keeps its own road area: switching the source loads the one saved for it.
+if st.session_state.get("roi_source") != source_path:
+    if "roi_source" in st.session_state and source_path:
+        preset = C.roi_for(source_path)
+        if preset:
+            st.session_state.roi_pts = list(zip(preset["x"], preset["y"]))
+            st.session_state.roi_notice = ("info", "Loaded the road area saved for this source.")
+        else:
+            st.session_state.roi_notice = ("warning", "No road area has been saved for this source yet. "
+                                           "The current one is kept; draw a new one below if it does not fit.")
+    st.session_state.roi_source = source_path
+
 snapshot = None
 if mode == "file":
     if source_path and resolve(source_path).is_file():
@@ -172,7 +185,10 @@ else:
 # 2. Road area -------------------------------------------------------------
 st.subheader("2. Road area (ROI)")
 st.caption("Click the corners of the road area on the image, in order. "
-           "At least 3 points. The polygon closes automatically.")
+           "At least 3 points. The polygon closes automatically. Each video keeps its own road area.")
+notice = st.session_state.get("roi_notice")
+if notice:
+    (st.info if notice[0] == "info" else st.warning)(notice[1])
 
 
 def undo():
@@ -253,13 +269,16 @@ def discard():
     for key in [k for k in st.session_state if str(k).startswith(("param_", "src_"))]:
         del st.session_state[key]
     st.session_state.roi_pts = roi_from_cfg(saved)
+    st.session_state.roi_source = str(saved["source"]["path"])
+    st.session_state.pop("roi_notice", None)
 
 
 col_save, col_discard, col_note = st.columns([1, 1.4, 3.6])
 col_discard.button("Discard changes", on_click=discard, disabled=not unsaved, width="stretch",
                    help="Undo all unsaved edits on this page.")
 if col_save.button("Save", type="primary", disabled=bool(problems) or not unsaved, width="stretch"):
-    C.save(new)
+    C.save(new, remember=True)
+    st.session_state.pop("roi_notice", None)
     pm = get_manager()
     if pm.is_running() and new["source"] != saved["source"]:
         # The backend reopens the source by hot reload; the grabber feeding

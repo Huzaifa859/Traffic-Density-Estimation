@@ -14,8 +14,16 @@ Double-click `run.bat`, or from the repository root:
 
 1. **Setup**: choose a video from `data/videos`, click the corners of the road area on
    the first frame (Undo / Clear / Reset to saved), adjust parameters, **Save**.
-2. **Live Monitor**: **Start** (MATLAB takes 10 to 30 s to start, then builds the
-   background), watch the panels, label and chart, **Stop** when done.
+2. **Live Monitor**: pick the **Video** to run (any file in `data/videos`), **Start**
+   (MATLAB takes 10 to 30 s to start, then builds the background), watch the panels,
+   label and chart, **Stop** when done.
+
+**Each video keeps its own road area.** A road area belongs to one camera view, so
+when you save in Setup the ROI is remembered for that video (`shared/roi_presets.json`;
+the SPEC's `config.json` holds one ROI only). Switching video on the Live Monitor or in
+Setup restores that video's road area; a video that has none yet keeps the previous one
+and the page asks you to draw one in Setup. Other settings (thresholds and so on) are
+shared by all videos.
 3. **Analysis**: pick any run (newest first; earlier runs are archived in
    `shared/runs/`) to see its duration, mean and peak occupancy, time per class, the
    occupancy chart over the LOW / MEDIUM / HIGH bands, and download its CSV.

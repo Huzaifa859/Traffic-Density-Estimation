@@ -216,9 +216,60 @@ def to_json(cfg: dict) -> str:
     return json.dumps(_spec_keys(cfg), indent=2)
 
 
-def save(cfg: dict, path: Path = io.CONFIG_PATH) -> None:
-    """Validate, then write config.json atomically. Raises ValueError if invalid."""
+def save(cfg: dict, path: Path = io.CONFIG_PATH, remember: bool = False) -> None:
+    """Validate, then write config.json atomically. Raises ValueError if invalid.
+
+    remember=True also records the ROI as this source's road area (roi_for);
+    Setup does that when the user saves a road area they drew."""
     problems = validate(cfg)
     if problems:
         raise ValueError("; ".join(problems))
     io.write_text_atomic(path, to_json(cfg))
+    if remember:
+        remember_roi(cfg["source"]["path"], cfg["roi"])
+
+
+# ------------------------------------------------------- ROI per video
+# A road area belongs to one camera view, so the UI remembers the last ROI
+# saved for each source in shared/roi_presets.json (a UI-only file; the
+# SPEC's config.json has room for one ROI only).
+ROI_PRESETS_PATH = io.SHARED / "roi_presets.json"
+
+
+def _source_key(source_path: str) -> str:
+    return str(source_path).strip().replace("\\", "/")
+
+
+def roi_for(source_path: str) -> dict | None:
+    """The ROI last saved for this source, or None."""
+    roi = (io.read_json(ROI_PRESETS_PATH) or {}).get(_source_key(source_path))
+    if isinstance(roi, dict) and len(roi.get("x", [])) >= 3 and len(roi.get("x", [])) == len(roi.get("y", [])):
+        return {"x": list(roi["x"]), "y": list(roi["y"])}
+    return None
+
+
+def remember_roi(source_path: str, roi: dict) -> None:
+    key = _source_key(source_path)
+    if not key:
+        return
+    presets = io.read_json(ROI_PRESETS_PATH) or {}
+    presets[key] = {"x": list(roi["x"]), "y": list(roi["y"])}
+    io.write_text_atomic(ROI_PRESETS_PATH, json.dumps(presets, indent=2))
+
+
+def switch_video(cfg: dict, video_path: str) -> tuple[dict, bool]:
+    """cfg with a video file as the source and that video's remembered ROI.
+
+    Returns (new cfg, roi_found). Without a remembered ROI the current one is
+    kept (it may not fit the new camera view). The current ROI is remembered
+    for the current source first, so switching back restores it.
+    """
+    if cfg["source"]["path"] and roi_for(cfg["source"]["path"]) is None:
+        remember_roi(cfg["source"]["path"], cfg["roi"])
+    new = copy.deepcopy(cfg)
+    loop = bool(cfg["source"]["loop"]) if cfg["source"]["mode"] == "file" else True
+    new["source"] = {"mode": "file", "path": video_path, "loop": loop}
+    roi = roi_for(video_path)
+    if roi:
+        new["roi"] = roi
+    return new, roi is not None

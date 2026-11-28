@@ -161,6 +161,46 @@ class MonitorPageTest(unittest.TestCase):
         self.assertTrue(any("did not finish cleanly" in c.value for c in at.caption))
         self.assertFalse(any("not responding" in w.value for w in at.warning))
 
+    def test_video_picker_switches_source_and_roi(self):
+        videos = TEST_ROOT / "data" / "videos"
+        write_video(videos / "first.mp4")
+        write_video(videos / "second clip.mp4")
+        C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+        cfg = C.defaults()
+        cfg["source"]["path"] = "data/videos/first.mp4"
+        C.save(cfg, remember=True)
+        C.remember_roi("data/videos/second clip.mp4", {"x": [0.1, 0.9, 0.5], "y": [0.2, 0.2, 0.9]})
+        try:
+            at = AppTest.from_file(MONITOR, default_timeout=30).run()
+            picker = [s for s in at.selectbox if s.label == "Video"][0]
+            self.assertEqual(picker.value, "data/videos/first.mp4")
+            picker.set_value("data/videos/second clip.mp4").run()
+            self.assertFalse(at.exception, at.exception)
+            saved = json.loads(io.CONFIG_PATH.read_text(encoding="utf-8"))
+            self.assertEqual(saved["source"]["path"], "data/videos/second clip.mp4")
+            self.assertEqual(saved["roi"]["x"], [0.1, 0.9, 0.5], "that video's own road area")
+            self.assertFalse(any("No road area" in w.value for w in at.warning))
+        finally:
+            io.CONFIG_PATH.unlink(missing_ok=True)
+            C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+
+    def test_video_without_road_area_warns(self):
+        videos = TEST_ROOT / "data" / "videos"
+        write_video(videos / "first.mp4")
+        write_video(videos / "unseen.mp4")
+        C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+        cfg = C.defaults()
+        cfg["source"]["path"] = "data/videos/first.mp4"
+        C.save(cfg, remember=True)
+        try:
+            at = AppTest.from_file(MONITOR, default_timeout=30).run()
+            [s for s in at.selectbox if s.label == "Video"][0].set_value("data/videos/unseen.mp4").run()
+            self.assertFalse(at.exception, at.exception)
+            self.assertTrue(any("No road area has been saved for unseen.mp4" in w.value for w in at.warning))
+        finally:
+            io.CONFIG_PATH.unlink(missing_ok=True)
+            C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+
     def test_error_state_is_shown(self):
         status = {"run_id": "r1", "state": "error", "message": "Video file not found: x.mp4",
                   "timestamp": "2026-11-28T10:00:00"}
