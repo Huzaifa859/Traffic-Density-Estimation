@@ -1,0 +1,6 @@
+# Path to the MATLAB executable used to start the backend (SPEC section 7.2).
+# Leave empty to auto-detect: first "matlab" on PATH, then
+# C:\Program Files\MATLAB\R*\bin\matlab.exe.
+# Use single quotes so backslashes are not treated as escapes, e.g.
+# matlab_exe = 'C:\Program Files\MATLAB\R2024b\bin\matlab.exe'
+matlab_exe = ''

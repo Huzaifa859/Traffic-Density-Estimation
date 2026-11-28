@@ -1,0 +1,49 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment variables and secrets
+.env
+.env.*
+.streamlit/secrets.toml
+
+# Runtime files written by MATLAB, the grabber and Streamlit (SPEC sections 3, 9)
+shared/**
+!shared/
+!shared/.gitkeep
+!shared/live/
+!shared/live/.gitkeep
+!shared/runs/
+!shared/runs/.gitkeep
+
+# Videos are never committed (SPEC section 9); ground-truth CSVs are
+data/videos/*
+!data/videos/.gitkeep
+
+# Generated images and logs
+*.log
+*.jpg
+*.jpeg
+*.png
+!docs/**/*.png
+!docs/**/*.jpg
+
+# Temporary files
+*.tmp
+*.temp
+~$*
+*.asv
+*.autosave
+
+# OS and editor files
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

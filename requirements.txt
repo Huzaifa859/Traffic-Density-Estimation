@@ -1,0 +1,8 @@
+streamlit>=1.37
+opencv-python
+yt-dlp
+streamlit-image-coordinates
+pandas
+pillow
+numpy
+scikit-learn
