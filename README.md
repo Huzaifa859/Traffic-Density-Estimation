@@ -27,6 +27,26 @@ a temporary folder, never the real `shared/`):
 .venv\Scripts\python -m unittest discover -s frontend/tests -t .
 ```
 
+Grabber tests (run the real `ingest/grabber.py`, including a local MJPEG camera
+stand-in that is taken down and brought back to test reconnecting):
+
+```
+.venv\Scripts\python -m unittest discover -s ingest/tests -t .
+```
+
+### Live sources
+
+In Setup choose a live source type, enter its URL (or webcam index), press **Grab
+snapshot** to draw the ROI on a live frame, and Save. Live Monitor's Start then
+launches `ingest/grabber.py`, waits up to 20 s for the first frame, and starts MATLAB.
+
+- **Phone (recommended)**: Android app *IP Webcam*, phone and laptop on the same
+  Wi-Fi or hotspot, URL `http://<phone-ip>:8080/video`. Tripod, landscape, fixed angle.
+- **Demo fallback**: "Video file as a simulated live stream" plays a clip through the
+  grabber in real time, so the whole live path is exercised without a network.
+- The grabber can also be run by hand, for example:
+  `.venv\Scripts\python ingest/grabber.py --type file --source data/videos/clip1.mp4 --loop`
+
 ## Running the backend
 
 All commands run from the repository root. Put a clip at `data/videos/clip1.mp4`
@@ -271,6 +291,44 @@ clicked a 5-point ROI around the left carriageway, saved, pressed Start (previou
 archived, "Starting MATLAB", then live panels, label, metrics and chart updating at
 about 12 to 16 fps), pressed Stop (state stopped, last values kept, MATLAB exited, no
 stderr output).
+
+### Live ingest (M5)
+
+- **Grabber type is inferred from `source.path`** (config.json has no field for it and
+  the backend rejects unknown keys): `rtsp://` -> rtsp, `.m3u8` -> hls, youtube.com /
+  youtu.be -> youtube, a number -> webcam, an existing file -> file, other http(s) ->
+  ipcam. A saved HLS URL without `.m3u8` reloads as "Phone IP camera"; both open the
+  URL the same way.
+- **Network sources** open through OpenCV's FFmpeg backend with 5 s open and read
+  timeouts. Without a read timeout a camera that goes silent (phone off Wi-Fi) could
+  block forever; with it the loss is noticed and the backoff (1, 2, 4 ... 30 s) starts.
+- **Where the stream URL lives**: only in `shared/config.json` (`source.path`, ignored
+  by MATLAB in live mode; git-ignored). The run archive gets a copy with the password
+  masked, the UI shows it masked, the grabber never prints it and keeps OpenCV/FFmpeg
+  logging silent (their error lines can contain it), and error messages are sanitized.
+- **MATLAB live folder** is `<folder of the config>/live`, so `openSource` takes an
+  optional second argument (the shared folder). `frame_step` does not apply in live
+  mode; the grabber's `--fps` (10) limits the rate.
+- **Live bootstrap** samples one frame every `bootstrap_interval_s` of wall-clock time
+  (25 s with the defaults) and keeps status.json fresh while it waits.
+- **Stall reporting**: when no new frame arrives for 2 s the backend keeps writing
+  `state=running` with the last values and `No new frames from the live source for N s`,
+  so the UI shows a stalled source rather than "Backend not responding".
+- **Stop during startup**: a `stop` command is now honoured while the backend waits for
+  the first live frame or for bootstrap frames (previously only in the main loop).
+- **Start / Stop order**: Start runs the grabber, waits up to 20 s for a frame (else
+  stops it and shows why), then MATLAB. Stop stops MATLAB, then the grabber
+  (`ingest.stop`, then terminate). Saving a new source while running restarts the
+  grabber on it; the backend follows by hot reload.
+- **Setup snapshot** for a live source runs the grabber for up to 10 s (or uses the
+  running session's newest frame).
+
+M5 acceptance on clip1.mp4: (1) "Video file as a simulated live stream": snapshot,
+Start, bootstrap, live panels at about 7 fps (grabber limit 10 fps), clean Stop.
+(2) A local MJPEG stand-in for the IP Webcam app: connected; camera killed ->
+"reconnecting" within 1 s and the backend's "No new frames..." message from 2 s;
+camera restarted -> connected and processing again 2 s later; clean Stop; the URL
+appeared in no log or status file. Not yet tested with a real phone.
 
 ### Performance (clip1.mp4, 1280x720 at 30 fps, 640 px processing, frame_step 2)
 

@@ -73,8 +73,14 @@ class ValidateTest(unittest.TestCase):
         self.check(lambda c: c["proc"].update(frame_step=1.5), "whole number")
         self.check(lambda c: c["preprocess"].update(median_k=4), "preprocess.median_k")
         self.check(lambda c: c["foreground"].update(use_otsu=1), "foreground.use_otsu")
-        self.check(lambda c: c["source"].update(mode="live"), "M5")
+        self.check(lambda c: c["source"].update(mode="stream"), "source.mode")
         self.check(lambda c: c["source"].update(path=" "), "video file")
+        self.check(lambda c: c["source"].update(mode="live", path=""), "live source")
+
+    def test_live_config_is_valid(self):
+        cfg = C.defaults()
+        cfg["source"] = {"mode": "live", "path": "http://192.168.1.20:8080/video", "loop": False}
+        self.assertEqual(C.validate(cfg), [])
 
 
 class SaveLoadTest(unittest.TestCase):

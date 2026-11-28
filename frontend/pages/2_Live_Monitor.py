@@ -36,9 +36,22 @@ def start():
     archived = io.archive_outputs()
     try:
         C.save(run_cfg)
+        if run_cfg["source"]["mode"] == "live":
+            # SPEC 7.1: start the grabber, wait up to 20 s for the first frame,
+            # and only then start MATLAB.
+            pm.start_grabber(run_cfg["source"]["path"], bool(run_cfg["source"]["loop"]))
+            with st.spinner("Connecting to the live source (up to 20 s)..."):
+                got_frame = pm.wait_for_frame()
+            if not got_frame:
+                problem = pm.ingest_problem()
+                pm.stop_grabber()
+                st.session_state.monitor_error = f"No frame from the live source within 20 s: {problem}"
+                return
         pm.start()
     except Exception as e:                                   # shown on the page
-        st.session_state.monitor_error = str(e)
+        if pm.grabber_running() and not pm.is_running():
+            pm.stop_grabber()
+        st.session_state.monitor_error = io.mask_url(str(e))
         return
     st.session_state.monitor_error = None
     st.session_state.run_id = run_cfg["run"]["id"]
@@ -47,8 +60,9 @@ def start():
 
 
 def stop():
-    with st.spinner("Stopping the backend..."):
+    with st.spinner("Stopping..."):
         how = pm.stop()
+        pm.stop_grabber()                 # after MATLAB, so it is not left without frames mid-run
     st.toast({"clean": "Backend stopped.",
               "forced": "Backend did not exit in time and was terminated.",
               "not running": "Backend was not running."}[how])
@@ -62,10 +76,12 @@ def recalibrate():
 running = pm.is_running()
 c1, c2, c3, c4 = st.columns([1, 1, 1.3, 4])
 c1.button("Start", type="primary", on_click=start, disabled=running, width="stretch")
-c2.button("Stop", on_click=stop, disabled=not running, width="stretch")
+c2.button("Stop", on_click=stop, disabled=not (running or pm.grabber_running()), width="stretch")
 c3.button("Recalibrate", on_click=recalibrate, disabled=not running, width="stretch",
           help="Rebuild the background model (for example after a lighting change).")
-c4.caption(f"Source: {cfg['source']['path']}  |  run {st.session_state.get('run_id', cfg['run']['id'])}")
+kind = "live" if cfg["source"]["mode"] == "live" else "file"
+c4.caption(f"Source ({kind}): {io.mask_url(str(cfg['source']['path']))}  |  "
+           f"run {st.session_state.get('run_id', cfg['run']['id'])}")
 if st.session_state.get("monitor_error"):
     st.error(st.session_state.monitor_error)
 
@@ -82,7 +98,7 @@ def history_chart(df: pd.DataFrame, low: float, high: float) -> alt.Chart:
                    var_name="series", value_name="occupancy")
     long["series"] = long["series"].map({"occupancy_smooth": "smoothed", "occupancy_raw": "raw"})
     lines = alt.Chart(long).mark_line().encode(
-        x=alt.X("timestamp:T", title=None),
+        x=alt.X("timestamp:T", title=None, axis=alt.Axis(format="%H:%M:%S")),
         y=alt.Y("occupancy:Q", title="Occupancy (%)"),
         color=alt.Color("series:N", title=None,
                         scale=alt.Scale(domain=["smoothed", "raw"], range=["#1565c0", "#90caf9"])),
@@ -96,13 +112,38 @@ def history_chart(df: pd.DataFrame, low: float, high: float) -> alt.Chart:
     return (lines + rules).resolve_scale(color="independent").properties(height=260)
 
 
+def ingest_panel():
+    """Grabber state from ingest_status.json (SPEC 4.6)."""
+    if cfg["source"]["mode"] != "live":
+        st.caption("Ingest: file mode, MATLAB reads the video directly.")
+        return
+    ing = io.read_json(io.INGEST_STATUS_PATH) or {}
+    state = ing.get("state")
+    if pm.grabber is not None and not pm.grabber_running() and state not in ("ended",):
+        st.error(f"The grabber stopped (exit code {pm.grabber_exit_code()}). {ing.get('message', '')}")
+        tail = pm.grabber_stderr_tail()
+        if tail:
+            st.code(tail, language=None)
+    elif state == "connected":
+        st.success(f"Ingest: connected, {ing.get('fps', 0):.1f} fps", icon=":material/videocam:")
+    elif state == "reconnecting":
+        st.warning(f"Ingest: reconnecting. {ing.get('message', '')}", icon=":material/sync:")
+    elif state == "error":
+        st.error(f"Ingest error: {ing.get('message', '')}")
+    elif state == "ended":
+        st.caption(f"Ingest: ended. {ing.get('message', '')}")
+    else:
+        st.caption("Ingest: not started.")
+
+
 @st.fragment(run_every=REFRESH_S)
 def live_view():
     now_running = pm.is_running()
-    if now_running != st.session_state.get("was_running", now_running):
-        st.session_state.was_running = now_running
+    procs = (now_running, pm.grabber_running())
+    if procs != st.session_state.get("was_running", procs):
+        st.session_state.was_running = procs
         st.rerun(scope="app")                    # refresh the Start/Stop buttons
-    st.session_state.was_running = now_running
+    st.session_state.was_running = procs
 
     status = io.read_json(io.STATUS_PATH)
     state = (status or {}).get("state")
@@ -134,7 +175,7 @@ def live_view():
         st.warning(status["message"])
 
     if status is None and not now_running:
-        st.info("Press **Start** to run the backend on the configured video.")
+        st.info("Press **Start** to run the backend on the configured source.")
         return
 
     # ---- panels and label
@@ -160,7 +201,7 @@ def live_view():
         m5, m6 = st.columns(2)
         m5.metric("Blobs", f"{s.get('blob_count', 0)}")
         m6.metric("Background age", f"{s.get('bg_age_s', 0):.0f} s")
-        st.caption("Ingest: file mode reads the video directly (live ingest is milestone M5).")
+        ingest_panel()
 
     # ---- history chart
     df = io.read_history(last_n=HISTORY_ROWS)

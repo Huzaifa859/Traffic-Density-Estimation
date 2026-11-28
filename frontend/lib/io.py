@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from datetime import datetime
@@ -25,6 +26,9 @@ STATUS_PATH = SHARED / "status.json"
 HISTORY_PATH = SHARED / "history.csv"
 COMMAND_PATH = SHARED / "command.txt"
 RUNS = SHARED / "runs"
+LIVE_DIR = SHARED / "live"
+INGEST_STATUS_PATH = SHARED / "ingest_status.json"
+INGEST_STOP_PATH = SHARED / "ingest.stop"
 IMAGE_NAMES = ("annotated.jpg", "background.jpg", "mask.jpg", "processed.jpg")
 RUN_FILES = ("status.json", "history.csv", "config.json") + IMAGE_NAMES
 
@@ -128,8 +132,20 @@ def archive_outputs(shared: Path = SHARED) -> Path | None:
             except PermissionError:
                 time.sleep(RETRY_DELAY_S)
     if (shared / "config.json").exists():
-        shutil.copy2(shared / "config.json", dest / "config.json")
+        cfg = read_json(shared / "config.json")
+        if cfg and cfg.get("source", {}).get("mode") == "live":
+            # A stream URL may hold a password: archive a masked copy.
+            cfg["source"]["path"] = mask_url(str(cfg["source"].get("path", "")))
+            (dest / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        else:
+            shutil.copy2(shared / "config.json", dest / "config.json")
     return dest
+
+
+def mask_url(text: str) -> str:
+    """Hide the password in scheme://user:password@host (and a bare user@host's user)."""
+    return re.sub(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)(?P<user>[^/@:\s]+)(:[^/@\s]*)?@",
+                  lambda m: f"{m.group('scheme')}{m.group('user')}:***@", text)
 
 
 def list_videos(folder: Path = VIDEOS) -> list[Path]:

@@ -151,10 +151,11 @@ def validate(cfg: dict) -> list[str]:
                 problems.append(f"{name} must be between {p.lo} and {p.hi}.")
             elif p.kind == "int" and v != int(v):
                 problems.append(f"{name} must be a whole number.")
-    if cfg["source"]["mode"] != "file":
-        problems.append("Only video file sources are available until milestone M5.")
+    if cfg["source"]["mode"] not in ("file", "live"):
+        problems.append('source.mode must be "file" or "live".')
     if not str(cfg["source"]["path"]).strip():
-        problems.append("Choose a video file.")
+        problems.append("Choose a video file." if cfg["source"]["mode"] == "file"
+                        else "Enter the live source (URL, webcam index or file).")
     xs, ys = cfg["roi"]["x"], cfg["roi"]["y"]
     if len(xs) != len(ys) or len(xs) < 3:
         problems.append("The road area (ROI) needs at least 3 points.")

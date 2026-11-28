@@ -197,8 +197,8 @@ fid = fopen(bad, 'w'); fwrite(fid, 'this is not a video'); fclose(fid);
 cfg.source.path = bad;
 tc.verifyError(@() openSource(cfg), 'traffic:source:openFailed');
 
-cfg.source.mode = 'live';
-tc.verifyError(@() openSource(cfg), 'traffic:source:notImplemented');
+cfg.source.mode = 'stream';
+tc.verifyError(@() openSource(cfg), 'traffic:source:badMode');
 end
 
 % ============================================================ 4-6. getFrame

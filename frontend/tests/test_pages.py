@@ -57,11 +57,30 @@ class SetupPageTest(unittest.TestCase):
         saved = json.loads(io.CONFIG_PATH.read_text(encoding="utf-8"))
         self.assertEqual(saved["density"]["low_max"], 12.0)
 
-    def test_live_source_types_wait_for_m5(self):
+    def test_live_source_inputs(self):
         at = AppTest.from_file(SETUP, default_timeout=30).run()
-        at.selectbox[0].set_value("RTSP stream (milestone M5)").run()
+        at.selectbox[0].set_value("Phone IP camera (IP Webcam app)").run()
+        self.assertFalse(at.exception, at.exception)
+        url = at.text_input[0]
+        self.assertEqual(url.label, "Stream URL")
+        url.set_value("ftp://192.168.1.20/video").run()
+        self.assertTrue(any("should start with http" in e.value for e in at.error))
+        url.set_value("http://192.168.1.20:8080/video").run()
+        self.assertFalse(any("should start with" in e.value for e in at.error))
+        self.assertTrue(any("Grab a snapshot" in i.value for i in at.info))
+
+        at.selectbox[0].set_value("Webcam").run()
         self.assertFalse(at.exception)
-        self.assertTrue(any("M5" in i.value for i in at.info))
+        self.assertEqual(at.number_input[0].label, "Webcam index")
+
+    def test_live_config_round_trip(self):
+        cfg = C.defaults()
+        cfg["source"] = {"mode": "live", "path": "rtsp://admin:pw@10.0.0.5/s1", "loop": False}
+        C.save(cfg)
+        at = AppTest.from_file(SETUP, default_timeout=30).run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertEqual(at.selectbox[0].value, "RTSP stream", "type inferred from the saved URL")
+        self.assertEqual(at.text_input[0].value, "rtsp://admin:pw@10.0.0.5/s1")
 
 
 class MonitorPageTest(unittest.TestCase):

@@ -31,6 +31,17 @@ function trafficBackend(cfgPath)
 %   An invalid config at startup is an error (state=error, exit). An invalid
 %   edit while running is not applied: the backend keeps the last good
 %   config and status.json "message" explains why until the file is fixed.
+%
+%   LIVE mode (frames from ingest/grabber.py in <shared>/live): the backend
+%   waits for the first frame (state=starting with a message), never ends by
+%   itself, and while no new frame arrives for 2 s it keeps writing
+%   state=running with the last values and "No new frames from the live
+%   source for N s." so the UI can tell a stalled source from a dead backend.
+
+% Live source: after this long without a new frame, status.json says so
+% (refreshed every HEARTBEAT_S). Display behaviour, not tunables.
+LIVE_STALL_S = 2;
+HEARTBEAT_S = 1;
 
 cfgPath = absolutePath(char(cfgPath));
 sharedDir = fileparts(cfgPath);
@@ -45,9 +56,12 @@ try
 
     runClock = tic;
     progress = bootstrapProgress(sharedDir, runId);
-    src = openSource(cfg);
-    [roi, bg, src, state] = bootstrap(src, cfg, progress);
+    waiting = waitingBeat(sharedDir, runId);
+    src = openSource(cfg, sharedDir);
+    [roi, bg, src, state] = bootstrap(src, cfg, progress, waiting);
     [~, ~, watch] = reloadConfigIfChanged(cfg, cfgPath, [], toc(runClock));
+    lastFrameT = toc(runClock);         % for the live-source stall message
+    lastBeatT = 0;
 
     frameIdx = 0;
     frameTimes = zeros(0, 1);
@@ -68,7 +82,9 @@ try
         [newCfg, changed, watch] = reloadConfigIfChanged(cfg, cfgPath, watch, toc(runClock));
         if changed.any
             try
-                [src, roi, bg, state] = applyConfig(newCfg, changed, cfg, src, roi, bg, state, progress);
+                [src, roi, bg, state] = applyConfig(newCfg, changed, src, roi, bg, state, ...
+                    progress, waiting, sharedDir);
+                lastFrameT = toc(runClock);
                 cfg = newCfg;
                 notice = '';
             catch e
@@ -82,8 +98,22 @@ try
                 finalState = 'ended';
                 break
             end
+            if strcmp(src.mode, 'live')
+                % No new frame yet. Keep status.json fresh and say why, so the
+                % UI can tell a stalled camera from a dead backend.
+                idle = toc(runClock) - lastFrameT;
+                if idle >= LIVE_STALL_S && toc(runClock) - lastBeatT >= HEARTBEAT_S
+                    v = lastValues;
+                    v.fps = 0;
+                    v.message = sprintf('No new frames from the live source for %.0f s.', idle);
+                    writeStatus(sharedDir, runId, 'running', v);
+                    lastBeatT = toc(runClock);
+                end
+                continue
+            end
             error('traffic:source:readFailed', 'Could not read the next video frame.');
         end
+        lastFrameT = toc(runClock);
 
         tNow = toc(runClock);
         [bg, state, r] = processFrame(frame, bg, roi, state, cfg, tNow);
@@ -103,6 +133,10 @@ try
     end
     writeStatus(sharedDir, runId, finalState, lastValues);
 catch e
+    if strcmp(e.identifier, 'traffic:stopRequested')
+        writeStatus(sharedDir, runId, 'stopped', struct('message', 'Stopped during startup.'));
+        return
+    end
     try
         writeStatus(sharedDir, runId, 'error', struct('message', e.message));
     catch
@@ -114,11 +148,25 @@ end
 end
 
 % -------------------------------------------------------------------------
-function [roi, bg, src, state] = bootstrap(src, cfg, progress)
+function [roi, bg, src, state] = bootstrap(src, cfg, progress, waiting)
 % First frame -> processed size -> ROI mask -> background -> fresh state.
+% A live source may not have a frame yet: wait for one, calling waiting()
+% about once a second so status.json shows why.
+HEARTBEAT_S = 1;
 first = cfg;
 first.proc.frame_step = 1;
 [f0, ok, src] = getFrame(src, first);
+if strcmp(src.mode, 'live')
+    t = tic;
+    lastBeat = -Inf;
+    while ~ok
+        if toc(t) - lastBeat >= HEARTBEAT_S
+            waiting(toc(t));
+            lastBeat = toc(t);
+        end
+        [f0, ok, src] = getFrame(src, first);
+    end
+end
 if ~ok
     error('traffic:source:noFrames', 'The source returned no frame to start with.');
 end
@@ -128,15 +176,15 @@ roi = makeRoiMask(cfg, size(rgb0, 1), size(rgb0, 2));
 state = initState(cfg, roi);
 end
 
-function [src, roi, bg, state] = applyConfig(newCfg, changed, oldCfg, src, roi, bg, state, progress) %#ok<INUSL>
+function [src, roi, bg, state] = applyConfig(newCfg, changed, src, roi, bg, state, progress, waiting, sharedDir)
 % Build everything the change needs into new variables; the caller only
 % switches to them if this returns without error.
 if changed.needsRebootstrap
     if changed.needsReopen
-        src = openSource(newCfg);
+        src = openSource(newCfg, sharedDir);
     end
     out = state.out;                              % keep history.csv continuity
-    [roi, bg, src, state] = bootstrap(src, newCfg, progress);
+    [roi, bg, src, state] = bootstrap(src, newCfg, progress, waiting);
     state.out.historyStarted = out.historyStarted;
     state.out.lastHistoryT = out.lastHistoryT;
 elseif changed.needsStateRebuild
@@ -166,7 +214,42 @@ end
 end
 
 function fn = bootstrapProgress(sharedDir, runId)
-fn = @(p) writeStatus(sharedDir, runId, 'bootstrapping', struct('progress', p));
+% Also called about once a second while a live bootstrap waits for frames,
+% so a stop command is honoured there too.
+fn = @(p) progressBeat(sharedDir, runId, p);
+end
+
+function progressBeat(sharedDir, runId, p)
+stopIfRequested(sharedDir);
+writeStatus(sharedDir, runId, 'bootstrapping', struct('progress', p));
+end
+
+function fn = waitingBeat(sharedDir, runId)
+fn = @(s) waitBeat(sharedDir, runId, s);
+end
+
+function waitBeat(sharedDir, runId, s)
+stopIfRequested(sharedDir);
+writeStatus(sharedDir, runId, 'starting', struct('message', ...
+    sprintf('Waiting for the first frame from the live source (%.0f s).', s)));
+end
+
+function stopIfRequested(sharedDir)
+% During startup and bootstrap the main loop is not reading command.txt;
+% a stop there unwinds to trafficBackend, which exits with state=stopped.
+path = fullfile(sharedDir, 'command.txt');
+if ~isfile(path)
+    return
+end
+try
+    cmd = lower(strtrim(fileread(path)));
+catch
+    return
+end
+if strcmp(cmd, 'stop')
+    delete(path);
+    error('traffic:stopRequested', 'Stop requested during startup.');
+end
 end
 
 function [bg, src, state, notice] = recalibrate(bg, src, cfg, roi, state, reason, progress)

@@ -1,6 +1,9 @@
-function src = openSource(cfg)
+function src = openSource(cfg, sharedDir)
 %OPENSOURCE Open the frame source described by cfg.source.
 %   src = openSource(cfg) returns a source struct used by getFrame.
+%   src = openSource(cfg, sharedDir) sets the shared folder whose live/
+%   subfolder LIVE mode reads (default: <repository>/shared). trafficBackend
+%   passes the folder that holds its config file.
 %
 %   FILE mode fields:
 %     mode      'file'
@@ -9,19 +12,37 @@ function src = openSource(cfg)
 %     fps       native frame rate
 %     duration  length in seconds
 %     width, height  native frame size in pixels
-%
 %   A relative source.path is resolved against the repository root (the
 %   folder that contains backend/), so it does not depend on MATLAB's
 %   current folder.
 %
-%   LIVE mode is added in milestone M5.
+%   LIVE mode fields (frames come from ingest/grabber.py, SPEC 4.6):
+%     mode      'live'
+%     dir       <sharedDir>/live
+%     jpgPath   <dir>/latest.jpg
+%     jsonPath  <dir>/latest.json
+%     lastSeq   seq of the last frame returned, -1 before the first
+%     width, height  size of the last frame, NaN before the first
+%   source.path is not used by the backend in LIVE mode (the grabber reads
+%   the stream). Opening never fails just because no frame has arrived yet.
+
+if nargin < 2 || isempty(sharedDir)
+    sharedDir = fullfile(fileparts(fileparts(mfilename('fullpath'))), 'shared');
+end
 
 switch cfg.source.mode
     case 'file'
         src = openFileSource(cfg);
     case 'live'
-        error('traffic:source:notImplemented', ...
-            'LIVE mode is not implemented yet (milestone M5). Set source.mode to "file".');
+        liveDir = fullfile(char(sharedDir), 'live');
+        src = struct( ...
+            'mode', 'live', ...
+            'dir', liveDir, ...
+            'jpgPath', fullfile(liveDir, 'latest.jpg'), ...
+            'jsonPath', fullfile(liveDir, 'latest.json'), ...
+            'lastSeq', -1, ...
+            'width', NaN, ...
+            'height', NaN);
     otherwise
         error('traffic:source:badMode', ...
             'Unknown source.mode "%s". Expected "file" or "live".', cfg.source.mode);

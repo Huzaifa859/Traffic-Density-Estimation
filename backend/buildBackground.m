@@ -12,8 +12,12 @@ function [bg, src] = buildBackground(src, cfg, roi, onProgress)
 %   it to write state=bootstrapping with progress to status.json.
 %
 %   FILE mode spacing: round(fps * bootstrap_interval_s) frames between
-%   samples (at least 1). The first sample is the next frame. LIVE mode
-%   (wall-clock spacing) is added in milestone M5.
+%   samples (at least 1). The first sample is the next frame.
+%   LIVE mode spacing: wall clock. Each sample is the first new frame that
+%   arrives at least bootstrap_interval_s after the previous sample. While
+%   waiting, onProgress is called about once a second with the unchanged
+%   progress so status.json stays fresh. A live source that stops sending
+%   frames makes the build wait (the grabber reports its own state).
 %
 %   If the video ends first (source.loop = false), the frames collected so
 %   far are used and warning traffic:background:fewFrames is issued. No
@@ -36,25 +40,29 @@ if ~islogical(roi) || ~ismatrix(roi) || ~any(roi(:))
 end
 
 n = cfg.background.bootstrap_frames;
-switch src.mode
-    case 'file'
-        spacing = max(1, round(src.fps * cfg.background.bootstrap_interval_s));
-    otherwise
-        error('traffic:source:notImplemented', ...
-            'buildBackground does not support source mode "%s" yet (LIVE is milestone M5).', src.mode);
-end
-
 firstCfg = cfg;
 firstCfg.proc.frame_step = 1;
 sampleCfg = cfg;
-sampleCfg.proc.frame_step = spacing;
+switch src.mode
+    case 'file'
+        sampleCfg.proc.frame_step = max(1, round(src.fps * cfg.background.bootstrap_interval_s));
+    case 'live'
+        % wall-clock spacing, see liveSample below
+    otherwise
+        error('traffic:source:badMode', 'buildBackground does not support source mode "%s".', src.mode);
+end
 
 grays = [];
 rgbs = [];
 count = 0;
+sampleClock = tic;
+lastSampleT = -Inf;
 onProgress(0);
 for i = 1:n
-    if i == 1
+    if strcmp(src.mode, 'live')
+        [frame, ok, src, lastSampleT] = liveSample(src, cfg, sampleClock, lastSampleT, ...
+            @() onProgress((i - 1) / n));
+    elseif i == 1
         [frame, ok, src] = getFrame(src, firstCfg);
     else
         [frame, ok, src] = getFrame(src, sampleCfg);
@@ -94,4 +102,24 @@ bg.rgb = single(median(rgbs(:, :, :, 1:count), 4));
 bg.nFrames = count;
 bg.requestedFrames = n;
 bg.builtAt = posixtime(datetime('now'));
+end
+
+% -------------------------------------------------------------------------
+function [frame, ok, src, sampleT] = liveSample(src, cfg, sampleClock, lastSampleT, beat)
+% Wait for the first new frame at least bootstrap_interval_s after the
+% previous sample (wall clock). Calls beat() about once a second meanwhile.
+HEARTBEAT_S = 1;
+lastBeat = toc(sampleClock);
+while true
+    [frame, ok, src] = getFrame(src, cfg);
+    t = toc(sampleClock);
+    if ok && t - lastSampleT >= cfg.background.bootstrap_interval_s
+        sampleT = t;
+        return
+    end
+    if t - lastBeat >= HEARTBEAT_S
+        beat();
+        lastBeat = t;
+    end
+end
 end

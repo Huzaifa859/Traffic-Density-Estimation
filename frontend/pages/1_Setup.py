@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from io import BytesIO
 from pathlib import Path
 
 import cv2
@@ -11,17 +12,27 @@ from streamlit_image_coordinates import streamlit_image_coordinates
 
 from lib import config as C
 from lib import io
+from lib.process import grabber_type
 from lib.ui import get_manager
 
 DISPLAY_WIDTH = 800        # SPEC 7.1: snapshot shown at a fixed 800 px width
 OTHER_PATH = "Other path..."
-SOURCE_TYPES = {
-    "Video file": "file",
-    "Phone IP camera (milestone M5)": None,
-    "RTSP stream (milestone M5)": None,
-    "HLS stream (milestone M5)": None,
-    "YouTube live (milestone M5)": None,
-    "Webcam (milestone M5)": None,
+# label -> (source.mode, grabber --type). The grabber type is not stored in
+# config.json; lib.process.grabber_type infers it from source.path.
+SOURCES = {
+    "Video file": ("file", None),
+    "Video file as a simulated live stream": ("live", "file"),
+    "Phone IP camera (IP Webcam app)": ("live", "ipcam"),
+    "RTSP stream": ("live", "rtsp"),
+    "HLS stream (.m3u8)": ("live", "hls"),
+    "YouTube live": ("live", "youtube"),
+    "Webcam": ("live", "webcam"),
+}
+URL_HINTS = {
+    "ipcam": ("http://192.168.1.20:8080/video", "Phone and laptop on the same Wi-Fi or hotspot."),
+    "rtsp": ("rtsp://user:password@192.168.1.30:554/stream1", "Only cameras you are allowed to use."),
+    "hls": ("https://example.org/live/camera.m3u8", "Find it with F12 > Network > filter m3u8 (SPEC 8)."),
+    "youtube": ("https://www.youtube.com/watch?v=...", "Best effort: YouTube changes can break stream lookup."),
 }
 
 
@@ -75,38 +86,88 @@ if "roi_pts" not in st.session_state:
     st.session_state.roi_pts = roi_from_cfg(saved)
     st.session_state.last_click = None
 
+def saved_label(cfg: dict) -> str:
+    if cfg["source"]["mode"] == "file":
+        return "Video file"
+    try:
+        t = grabber_type(cfg["source"]["path"])
+    except ValueError:
+        t = "ipcam"
+    return next(label for label, (m, g) in SOURCES.items() if m == "live" and g == t)
+
+
 # 1. Source ----------------------------------------------------------------
 st.subheader("1. Source")
-source_label = st.selectbox("Source type", list(SOURCE_TYPES))
-if SOURCE_TYPES[source_label] is None:
-    st.info("Live sources (phone camera, RTSP, HLS, YouTube, webcam) are added in "
-            "milestone M5. Choose **Video file** for now.")
-    st.stop()
+labels = list(SOURCES)
+initial_label = saved_label(saved)
+source_label = st.selectbox("Source type", labels, index=labels.index(initial_label))
+mode, gtype = SOURCES[source_label]
+same_kind = source_label == initial_label
+saved_path = str(saved["source"]["path"])
+source_problems: list[str] = []
+loop = False
 
-videos = [p.relative_to(io.ROOT).as_posix() if p.is_relative_to(io.ROOT) else str(p)
-          for p in io.list_videos()]
-options = videos + [OTHER_PATH]
-current = saved["source"]["path"]
-index = options.index(current) if current in options else len(options) - 1
-col_video, col_loop = st.columns([4, 1])
-choice = col_video.selectbox("Video", options, index=index,
-                             help="Files in data/videos, or any other path.")
-video_path = (col_video.text_input("Path to a video file", value=current if current not in videos else "")
-              if choice == OTHER_PATH else choice)
-loop = col_loop.toggle("Loop", value=bool(saved["source"]["loop"]),
-                       help="Start again at the end of the video.")
+if gtype in (None, "file"):
+    videos = [p.relative_to(io.ROOT).as_posix() if p.is_relative_to(io.ROOT) else str(p)
+              for p in io.list_videos()]
+    options = videos + [OTHER_PATH]
+    current = saved_path if same_kind else (videos[0] if videos else "")
+    index = options.index(current) if current in options else len(options) - 1
+    col_video, col_loop = st.columns([4, 1])
+    choice = col_video.selectbox("Video", options, index=index,
+                                 help="Files in data/videos, or any other path.")
+    source_path = (col_video.text_input("Path to a video file", value=current if current not in videos else "")
+                   if choice == OTHER_PATH else choice)
+    loop = col_loop.toggle("Loop", value=bool(saved["source"]["loop"]) if same_kind else True,
+                           help="Start again at the end of the video.")
+    if gtype == "file":
+        st.caption("The grabber plays the file in real time like a camera (demo fallback, SPEC 8).")
+    if not videos:
+        st.caption("Tip: put traffic videos in data/videos to list them here.")
+    if source_path and not resolve(source_path).is_file():
+        source_problems.append(f"File not found: {resolve(source_path)}")
+elif gtype == "webcam":
+    start_index = int(saved_path) if same_kind and saved_path.isdigit() else 0
+    source_path = str(int(st.number_input("Webcam index", 0, 9, start_index,
+                                          help="0 is usually the built-in camera.")))
+    st.caption("For pipeline testing only, for example pointed at a screen playing traffic video.")
+else:
+    placeholder, note = URL_HINTS[gtype]
+    source_path = st.text_input("Stream URL", value=saved_path if same_kind else "", placeholder=placeholder,
+                                type="password" if gtype == "rtsp" else "default", help=note).strip()
+    st.caption(note + " The URL is stored only in shared/config.json (not in logs or archives).")
+    if source_path:
+        scheme_ok = {"ipcam": ("http://", "https://"), "hls": ("http://", "https://"),
+                     "youtube": ("http://", "https://"), "rtsp": ("rtsp://", "rtsps://")}[gtype]
+        if not source_path.lower().startswith(scheme_ok):
+            source_problems.append(f"The URL should start with {' or '.join(scheme_ok)}.")
+        elif gtype == "youtube" and not any(s in source_path.lower() for s in ("youtube.com/", "youtu.be/")):
+            source_problems.append("That does not look like a YouTube link.")
+for msg in source_problems:
+    st.error(msg)
 
 snapshot = None
-if video_path:
-    abs_path = resolve(video_path)
-    if abs_path.is_file():
+if mode == "file":
+    if source_path and resolve(source_path).is_file():
+        abs_path = resolve(source_path)
         snapshot = first_frame(str(abs_path), abs_path.stat().st_mtime)
         if snapshot is None:
-            st.error(f"Could not read a frame from {video_path}.")
-    else:
-        st.error(f"File not found: {abs_path}")
-if not videos:
-    st.caption("Tip: put traffic videos in data/videos to list them here.")
+            st.error(f"Could not read a frame from {source_path}.")
+else:
+    if st.button("Grab snapshot", disabled=not source_path or bool(source_problems),
+                 help="Runs the grabber for a few seconds and shows its newest frame."):
+        with st.spinner("Connecting to the live source (up to 10 s)..."):
+            try:
+                data, problem = get_manager().snapshot(source_path, loop)
+            except ValueError as e:
+                data, problem = None, str(e)
+        if data:
+            st.session_state.live_snapshot = (source_path, data)
+        else:
+            st.error(f"No frame from the live source: {problem}")
+    snap = st.session_state.get("live_snapshot")
+    if snap and snap[0] == source_path:
+        snapshot = Image.open(BytesIO(snap[1])).convert("RGB")
 
 # 2. Road area -------------------------------------------------------------
 st.subheader("2. Road area (ROI)")
@@ -146,6 +207,8 @@ if snapshot is not None:
         fy = min(max(click["y"] / click["height"], 0.0), 1.0)
         st.session_state.roi_pts.append((round(fx, 4), round(fy, 4)))
         st.rerun()
+elif mode == "live":
+    st.info("Grab a snapshot from the live source to draw the road area.")
 else:
     st.info("Choose a readable video to draw the road area.")
 
@@ -175,22 +238,30 @@ for section in C.SECTION_TITLES:
                                   format=fmt, key=key, help=p.help or None)
             new[p.section][p.key] = C.clean_number(p, v)
 
-new["source"] = {"mode": "file", "path": video_path or "", "loop": bool(loop)}
+new["source"] = {"mode": mode, "path": source_path or "", "loop": bool(loop)}
 new["roi"] = {"x": [x for x, _ in st.session_state.roi_pts], "y": [y for _, y in st.session_state.roi_pts]}
 new["run"] = saved["run"]
 
 # Save ---------------------------------------------------------------------
 st.divider()
-problems = C.validate(new)
+problems = source_problems + C.validate(new)
 unsaved = not C.same(new, saved)
-for msg in problems:
+for msg in C.validate(new):
     st.error(msg)
 col_save, col_note = st.columns([1, 4])
 if col_save.button("Save", type="primary", disabled=bool(problems) or not unsaved, width="stretch"):
     C.save(new)
+    pm = get_manager()
+    if pm.is_running() and new["source"] != saved["source"]:
+        # The backend reopens the source by hot reload; the grabber feeding
+        # it must follow the new source too.
+        if pm.grabber_running():
+            pm.stop_grabber()
+        if mode == "live":
+            pm.start_grabber(source_path, loop)
     st.session_state.setup_flash = (
         "Saved. The running backend applies it within about 1 s; source, ROI and "
-        "processing changes rebuild the background first." if get_manager().is_running()
+        "processing changes rebuild the background first." if pm.is_running()
         else "Saved shared/config.json.")
     st.rerun()
 if "setup_flash" in st.session_state:
