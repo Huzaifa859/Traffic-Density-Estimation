@@ -1,7 +1,13 @@
-function [frame, ok] = getFrame(src, cfg)
+function [frame, ok, src] = getFrame(src, cfg)
 %GETFRAME Return the next frame to process from src.
 %   [frame, ok] = getFrame(src, cfg) returns the native-size frame and
 %   ok = true, or frame = [] and ok = false when no frame is available.
+%
+%   [frame, ok, src] = getFrame(src, cfg) also returns the updated source.
+%   Callers must keep it (src = ... ) because MATLAB structs are values:
+%   LIVE mode (M5) records the last seen frame sequence number in src.
+%   FILE mode returns src unchanged (its VideoReader is a handle object and
+%   advances in place).
 %
 %   FILE mode: skips cfg.proc.frame_step - 1 frames, then returns the next
 %   one. At the end of the video it restarts from the beginning when

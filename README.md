@@ -37,5 +37,9 @@ and recorded here.
 - **Frame skipping across the end of a looped video**: the skip count carries over
   the wrap. With 20 frames and `frame_step = 3`, the call after frame 18 returns
   frame 1.
+- **`getFrame` returns the source as a third output**: `[frame, ok, src] = getFrame(src, cfg)`.
+  The SPEC signature `[frame, ok] = getFrame(src, cfg)` cannot carry LIVE mode's
+  `lastSeq` between calls, because MATLAB structs are passed by value. Callers
+  always write `[frame, ok, src] = getFrame(src, cfg)`. Two-output calls still work.
 - **A frame decode error** in FILE mode returns `ok = false` and issues warning
   `traffic:source:readFailed`.

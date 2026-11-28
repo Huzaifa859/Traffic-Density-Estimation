@@ -265,6 +265,19 @@ tc.verifyTrue(ok);
 tc.verifyEqual(frameIndex(f), 5);
 end
 
+function testGetFrameReturnsSourceAsThirdOutput(tc)
+% FILE mode returns src unchanged; the caller-updates-src pattern keeps working.
+cfg = fileCfg(tc, tc.TestData.avi, 2, false);
+src = openSource(cfg);
+[f, ok, src2] = getFrame(src, cfg);
+tc.verifyTrue(ok);
+tc.verifyEqual(frameIndex(f), 2);
+tc.verifyEqual(src2, src);
+[f, ok, src2] = getFrame(src2, cfg);
+tc.verifyTrue(ok);
+tc.verifyEqual(frameIndex(f), 4);
+end
+
 % ========================================================= 7. makeRoiMask
 function testRoiMaskSizeAndArea(tc)
 cfg = loadConfig(writeJson(tc, '{}'));
