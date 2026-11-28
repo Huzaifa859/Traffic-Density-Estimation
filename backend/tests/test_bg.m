@@ -193,6 +193,54 @@ tc.verifyTrue(all(bg.rgb(repmat(protected, 1, 1, 3)) == 100));
 tc.verifyFalse(protected(26, 21), 'a pixel 5 px left of the vehicle is outside the ring');
 end
 
+function testForegroundRateExtension(tc)
+% background.alpha_fg (off by default) updates protected pixels slowly,
+% except in heavy traffic.
+cfg = makeCfg(tc, tc.TestData.levels, false, 3);
+tc.verifyEqual(cfg.background.alpha_fg, 0, 'off by default: SPEC behaviour');
+cfg.background.alpha_fg = 0.002;
+h = 40; w = 40;
+state = initState(cfg, true(h, w));
+g = repmat(uint8(200), h, w); rgb = repmat(g, 1, 1, 3);
+fg = false(h, w); fg(16:25, 16:25) = true;
+protected = imdilate(fg, strel('disk', 3));
+
+bg = updateBackground(flatBg(h, w, 100), g, rgb, fg, 10, state, cfg);       % normal traffic
+tc.verifyEqual(bg.gray(20, 20), single(100.2), 'AbsTol', single(1e-4), 'foreground moves at alpha_fg');
+tc.verifyEqual(bg.gray(1, 1), single(101), 'AbsTol', single(1e-4), 'background still at alpha');
+tc.verifyTrue(all(abs(bg.rgb(repmat(protected, 1, 1, 3)) - 100.2) < 1e-4));
+
+bg = updateBackground(flatBg(h, w, 100), g, rgb, fg, 60, state, cfg);       % heavy traffic
+tc.verifyEqual(bg.gray(20, 20), single(100), 'queued vehicles are not absorbed');
+tc.verifyEqual(bg.gray(1, 1), single(100.2), 'AbsTol', single(1e-4), 'background at alpha_slow');
+end
+
+function testFalseForegroundFadesWithExtension(tc)
+% A static edge the background model has wrong stays foreground forever
+% with the SPEC update, but fades with alpha_fg > 0.
+cfg = makeCfg(tc, tc.TestData.levels, false, 3);
+h = 30; w = 30;
+roi = true(h, w);
+g = repmat(uint8(100), h, w);
+g(:, 14:16) = 160;                          % a pole the background does not have
+rgb = repmat(g, 1, 1, 3);
+results = zeros(1, 2);
+rates = [0 0.01];
+for k = 1:2
+    c = cfg;
+    c.background.alpha_fg = rates(k);
+    state = initState(c, roi);
+    bg = flatBg(h, w, 100);
+    for i = 1:400
+        fg = detectForeground(g, rgb, bg, roi, c);
+        bg = updateBackground(bg, g, rgb, fg, 5, state, c);
+    end
+    results(k) = nnz(detectForeground(g, rgb, bg, roi, c));
+end
+tc.verifyEqual(results(1), 3 * h, 'SPEC update: the false strip never goes away');
+tc.verifyEqual(results(2), 0, 'with alpha_fg the strip fades out');
+end
+
 function testHeavyTrafficUsesSlowRate(tc)
 cfg = makeCfg(tc, tc.TestData.levels, false, 3);
 h = 20; w = 20;

@@ -30,6 +30,22 @@ suite = TestSuite.fromFolder(testFolder);
 if isempty(suite)
     error('traffic:tests:none', 'No tests found in %s.', testFolder);
 end
+% TestSuite.fromFolder silently skips a test file that does not parse, so
+% check that every test_*.m file contributed at least one test.
+files = dir(fullfile(testFolder, 'test_*.m'));
+expected = erase(string({files.name}), '.m');
+found = unique(extractBefore(string({suite.Name}), '/'));
+missing = setdiff(expected, found);
+if ~isempty(missing)
+    for m = missing
+        try
+            checkcode(fullfile(testFolder, m + ".m"));      % prints the syntax problem
+        catch
+        end
+    end
+    error('traffic:tests:unloadable', ...
+        'These test files produced no tests (syntax error?): %s', strjoin(missing, ', '));
+end
 runner = TestRunner.withTextOutput('OutputDetail', matlab.unittest.Verbosity.Terse);
 t = tic;
 results = runner.run(suite);

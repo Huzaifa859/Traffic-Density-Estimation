@@ -470,6 +470,44 @@ refreshes every 0.5 s, so images could be written less often than every frame; t
 would need a new config field) and `adapthisteq` (SPEC 5.4 allows falling back to
 `imadjust_fixed`).
 
+### Detection improvements after M7
+
+- **New setting `background.alpha_fg` (an extension beyond SPEC 4.1 / 5.3, off by
+  default).** The SPEC never updates the background under the foreground mask, so a
+  false detection that the model gets wrong once (an edge moved by camera sway)
+  stays foreground forever. With `alpha_fg > 0` those pixels are updated too, very
+  slowly (`bg += (alpha*keep + alpha_fg*~keep) .* (frame - bg)`), so false
+  detections fade out. In heavy traffic (`occS > slow_above_occ`) it is not applied,
+  so queues are not absorbed. Default 0 reproduces the SPEC exactly; it must not
+  exceed `alpha`. Setup: Background model > "Learning rate under detections".
+  Measured on clip1 with an ROI that includes the light pole (about 100 s):
+
+  | alpha_fg | pole zone marked foreground (start / middle / end) | occupancy outside the pole (mean / peak) |
+  |---|---|---|
+  | 0 (SPEC) | 0.4% / 24% / 19% (locked in) | 3.97% / 14.6% |
+  | 0.001 | 0.4% / 19% / 0% | 3.67% / 14.4% |
+  | 0.002 | 0.4% / 13% / 0% | 3.54% / 14.6% |
+  | 0.005 | 0.4% / 0.4% / 0% | 3.45% / 15.0% |
+
+  0.002 is used for clip1: it clears the pole within about a minute while a car
+  stopped for 30 s in moderate traffic is only about a third absorbed (0.005 would
+  absorb about two thirds). Confirm the value on labelled clips (SPEC 10 ablation).
+- **`runAllTests` no longer skips a broken test file silently.** MATLAB's
+  `TestSuite.fromFolder` ignores a test file that does not parse; the runner now fails
+  if any `test_*.m` contributes no tests.
+- **ROI for clip1 (config only):** a U-shaped polygon over both carriageways, from
+  just below the overpass to the bottom of the frame, leaving out the light pole and
+  the white median wall; the two sides join through a thin strip at the far end
+  because a single polygon cannot have a hole. Perspective weighting is on and the
+  minimum blob size is 0.0003 of the ROI (about 40 px) so distant cars survive.
+  Compared with the previous left-carriageway ROI over the clip: ROI 61% of the frame
+  instead of 25%, about 9 blobs per frame instead of 2, mean occupancy 6.0% instead
+  of 3.3% (perspective weighting raises it), and the pole no longer appears.
+- **Remaining limitation on swaying cameras:** after a (re)build of the background,
+  lane markings and other strong edges are slightly smeared in the median background,
+  so the first 30 to 40 s show scattered false patches until `alpha_fg` fades them; on
+  clip1 the frames from about 50 s on are clean. A steady camera does not have this.
+
 ### Known limitations (to check on real footage)
 
 - **Camera sway makes thin static objects look like foreground, and the error locks

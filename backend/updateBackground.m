@@ -10,6 +10,15 @@ function [bg, state] = updateBackground(bg, g, rgb, fg, occS, state, cfg, tNow)
 %     bg = bg + a*keep.*(frame - bg)         (gray and color)
 %   which equals (1-a)*bg + a*frame on kept pixels and leaves the rest.
 %
+%   Extension (README, off by default): cfg.background.alpha_fg > 0 also
+%   updates the protected pixels, very slowly:
+%     bg = bg + (a*keep + alpha_fg*~keep).*(frame - bg)
+%   so a false detection that the selective update can never correct (an
+%   edge shifted by camera sway, a lighting change on part of the road)
+%   fades out instead of staying foreground for good. In heavy traffic
+%   (occS > slow_above_occ) the protected pixels are not updated at all, so
+%   queued vehicles are not absorbed. alpha_fg = 0 is exactly SPEC 5.3.
+%
 %   [bg, state] = updateBackground(..., tNow) also checks the automatic
 %   reset condition with tNow in seconds: if the fraction of ROI pixels in
 %   fg stays above cfg.background.reset_roi_frac for at least
@@ -23,11 +32,17 @@ checkInputs(bg, g, rgb, fg, occS, state);
 
 if occS > cfg.background.slow_above_occ
     a = cfg.background.alpha_slow;
+    aFg = 0;                         % never absorb a queue
 else
     a = cfg.background.alpha;
+    aFg = cfg.background.alpha_fg;
 end
 
-w = a * single(~imdilate(fg, state.se.bgDilate));
+keep = single(~imdilate(fg, state.se.bgDilate));
+w = a * keep;
+if aFg > 0
+    w = w + aFg * (1 - keep);
+end
 bg.gray = bg.gray + w .* (single(g) - bg.gray);
 bg.rgb = bg.rgb + w .* (single(rgb) - bg.rgb);
 state.bg.lastAlpha = a;

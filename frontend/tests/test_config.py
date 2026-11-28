@@ -18,7 +18,17 @@ def spec_example() -> dict:
 class DefaultsTest(unittest.TestCase):
     def test_defaults_match_spec_4_1(self):
         # backend/tests checks the MATLAB defaults against the same example.
-        self.assertEqual(C.DEFAULTS, spec_example())
+        # Documented extensions are the only additions, with SPEC-neutral defaults.
+        expected = spec_example()
+        for (section, key), value in C.EXTENSIONS.items():
+            self.assertNotIn(key, expected[section], "an extension must not shadow a SPEC key")
+            expected[section][key] = value
+        self.assertEqual(C.DEFAULTS, expected)
+
+    def test_alpha_fg_rule(self):
+        cfg = C.defaults()
+        cfg["background"].update(alpha=0.005, alpha_fg=0.01)
+        self.assertTrue(any("under detections" in p for p in C.validate(cfg)))
 
     def test_every_tunable_has_a_widget(self):
         tunables = {(s, k) for s, d in C.DEFAULTS.items() if s not in ("source", "roi", "run") for k in d}

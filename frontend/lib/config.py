@@ -24,7 +24,8 @@ DEFAULTS: dict = {
     "preprocess": {"median_k": 3, "contrast": "adapthisteq", "blur_sigma": 0},
     "background": {"bootstrap_frames": 50, "bootstrap_interval_s": 0.5,
                    "alpha": 0.01, "alpha_slow": 0.002, "slow_above_occ": 40,
-                   "reset_roi_frac": 0.8, "reset_after_s": 2},
+                   "reset_roi_frac": 0.8, "reset_after_s": 2,
+                   "alpha_fg": 0},
     "foreground": {"thresh_floor": 25, "use_otsu": True,
                    "shadow_suppression": True, "shadow_v_lo": 0.4, "shadow_v_hi": 0.95,
                    "shadow_hs_tol": 0.1},
@@ -36,6 +37,10 @@ DEFAULTS: dict = {
     "output": {"jpeg_quality": 85, "history_every_s": 1},
     "run": {"id": "20261128_143000"},
 }
+
+# Settings added beyond the SPEC 4.1 list (README "Implementation notes").
+# Their defaults reproduce the SPEC behaviour exactly.
+EXTENSIONS = {("background", "alpha_fg"): 0}
 
 CONTRAST_MODES = ("none", "imadjust_fixed", "adapthisteq", "histeq")
 
@@ -72,6 +77,9 @@ PARAMS: tuple[Param, ...] = (
     Param("background", "slow_above_occ", "Heavy traffic above occupancy (%)", "float", 0, 100, 1),
     Param("background", "reset_roi_frac", "Auto reset above ROI foreground fraction", "float", 0.05, 1, 0.05),
     Param("background", "reset_after_s", "Auto reset after (s)", "float", 0, 30, 0.5),
+    Param("background", "alpha_fg", "Learning rate under detections (0 = off)", "float", 0, 0.01, 0.0005,
+          help="Lets false detections that never go away (an edge moved by camera sway) fade out. "
+               "0 keeps the SPEC behaviour. Not applied in heavy traffic, so queues are not absorbed."),
     Param("foreground", "thresh_floor", "Threshold floor (gray levels)", "int", 0, 255, 1),
     Param("foreground", "use_otsu", "Use Otsu threshold", "bool"),
     Param("foreground", "shadow_suppression", "Shadow suppression", "bool"),
@@ -81,7 +89,7 @@ PARAMS: tuple[Param, ...] = (
     Param("morphology", "open_radius", "Opening radius (px)", "int", 0, 10, 1),
     Param("morphology", "close_radius", "Closing radius (px)", "int", 0, 20, 1),
     Param("morphology", "fill_holes", "Fill holes", "bool"),
-    Param("blobs", "min_area_frac", "Minimum blob area (fraction of ROI)", "float", 0, 0.05, 0.0005),
+    Param("blobs", "min_area_frac", "Minimum blob area (fraction of ROI)", "float", 0, 0.05, 0.0001),
     Param("blobs", "connectivity", "Connectivity", "choice", choices=(4, 8)),
     Param("density", "low_max", "LOW up to occupancy (%)", "float", 0, 100, 0.5),
     Param("density", "high_min", "HIGH from occupancy (%)", "float", 0, 100, 0.5),
@@ -168,6 +176,8 @@ def validate(cfg: dict) -> list[str]:
         problems.append("LOW limit (low_max) must be below the HIGH limit (high_min).")
     if _num(b["alpha_slow"]) and _num(b["alpha"]) and b["alpha_slow"] > b["alpha"]:
         problems.append("The heavy-traffic learning rate must not exceed the normal learning rate.")
+    if _num(b["alpha_fg"]) and _num(b["alpha"]) and b["alpha_fg"] > b["alpha"]:
+        problems.append("The learning rate under detections must not exceed the normal learning rate.")
     if _num(f["shadow_v_lo"]) and _num(f["shadow_v_hi"]) and f["shadow_v_lo"] >= f["shadow_v_hi"]:
         problems.append("Shadow brightness ratio low must be below high.")
     return problems

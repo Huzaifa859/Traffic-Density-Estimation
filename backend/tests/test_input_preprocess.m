@@ -143,6 +143,8 @@ cases = {
     '{"source":{"loop":1}}',                         'traffic:config:badType',      'source.loop'
     '{"source":{"path":""}}',                        'traffic:config:badValue',     'source.path'
     '{"background":{"alpha":0.001,"alpha_slow":0.01}}', 'traffic:config:badValue',  'background.alpha_slow'
+    '{"background":{"alpha":0.01,"alpha_fg":0.02}}', 'traffic:config:badValue',     'background.alpha_fg'
+    '{"background":{"alpha_fg":-0.001}}',            'traffic:config:outOfRange',   'background.alpha_fg'
     '{"foreground":{"shadow_v_lo":0.9,"shadow_v_hi":0.5}}', 'traffic:config:badValue', 'foreground.shadow_v_lo'
     '{"blobs":{"connectivity":6}}',                  'traffic:config:badValue',     'blobs.connectivity'
     '{"output":{"jpeg_quality":101}}',               'traffic:config:outOfRange',   'output.jpeg_quality'
