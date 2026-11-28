@@ -1,0 +1,135 @@
+import copy
+import json
+import re
+import unittest
+
+from frontend.tests import REPO, TEST_ROOT
+from lib import config as C
+
+
+def spec_example() -> dict:
+    """The config.json example in docs/SPEC.md section 4.1."""
+    text = (REPO / "docs" / "SPEC.md").read_text(encoding="utf-8")
+    section = text.split("### 4.1", 1)[1]
+    block = section.split("```", 2)[1]
+    return json.loads(block)
+
+
+class DefaultsTest(unittest.TestCase):
+    def test_defaults_match_spec_4_1(self):
+        # backend/tests checks the MATLAB defaults against the same example.
+        self.assertEqual(C.DEFAULTS, spec_example())
+
+    def test_every_tunable_has_a_widget(self):
+        tunables = {(s, k) for s, d in C.DEFAULTS.items() if s not in ("source", "roi", "run") for k in d}
+        widgets = {(p.section, p.key) for p in C.PARAMS}
+        self.assertEqual(widgets, tunables)
+
+    def test_defaults_are_valid_and_inside_widget_ranges(self):
+        self.assertEqual(C.validate(C.defaults()), [])
+        for p in C.PARAMS:
+            v = C.DEFAULTS[p.section][p.key]
+            if p.kind in ("int", "float"):
+                self.assertTrue(p.lo <= v <= p.hi, f"{p.section}.{p.key}")
+            elif p.kind == "choice":
+                self.assertIn(v, p.choices)
+
+    def test_widget_ranges_stay_inside_backend_rules(self):
+        # Same limits as backend/loadConfig.m (or narrower).
+        r = {(p.section, p.key): p for p in C.PARAMS}
+        self.assertGreaterEqual(r["proc", "width"].lo, 32)
+        self.assertGreaterEqual(r["proc", "frame_step"].lo, 1)
+        self.assertGreater(r["background", "alpha"].lo, 0)
+        self.assertGreater(r["background", "reset_roi_frac"].lo, 0)
+        self.assertGreater(r["density", "smooth_window_s"].lo, 0)
+        self.assertGreater(r["output", "history_every_s"].lo, 0)
+        self.assertGreaterEqual(r["perspective", "far_weight"].lo, 1)
+        self.assertLess(r["blobs", "min_area_frac"].hi, 1)
+        self.assertLessEqual(r["foreground", "thresh_floor"].hi, 255)
+        self.assertTrue(all(k % 2 == 1 for k in r["preprocess", "median_k"].choices))
+        self.assertEqual(set(r["blobs", "connectivity"].choices), {4, 8})
+
+
+class ValidateTest(unittest.TestCase):
+    def check(self, mutate, fragment):
+        cfg = C.defaults()
+        mutate(cfg)
+        problems = C.validate(cfg)
+        self.assertTrue(any(fragment in p for p in problems), problems)
+
+    def test_cross_field_rules(self):
+        self.check(lambda c: c["density"].update(low_max=30, high_min=30), "low_max")
+        self.check(lambda c: c["background"].update(alpha=0.005, alpha_slow=0.01), "learning rate")
+        self.check(lambda c: c["foreground"].update(shadow_v_lo=0.9, shadow_v_hi=0.5), "Shadow brightness")
+
+    def test_roi_rules(self):
+        self.check(lambda c: c.update(roi={"x": [0.1, 0.9], "y": [0.5, 0.5]}), "at least 3")
+        self.check(lambda c: c.update(roi={"x": [0.1, 0.5, 0.9], "y": [0.1, 0.5, 0.9]}), "no area")
+        self.check(lambda c: c.update(roi={"x": [0.1, 1.5, 0.5], "y": [0.1, 0.1, 0.9]}), "inside the image")
+
+    def test_value_rules(self):
+        self.check(lambda c: c["proc"].update(width="640"), "proc.width")
+        self.check(lambda c: c["proc"].update(width=5000), "proc.width")
+        self.check(lambda c: c["proc"].update(frame_step=1.5), "whole number")
+        self.check(lambda c: c["preprocess"].update(median_k=4), "preprocess.median_k")
+        self.check(lambda c: c["foreground"].update(use_otsu=1), "foreground.use_otsu")
+        self.check(lambda c: c["source"].update(mode="live"), "M5")
+        self.check(lambda c: c["source"].update(path=" "), "video file")
+
+
+class SaveLoadTest(unittest.TestCase):
+    def setUp(self):
+        self.path = TEST_ROOT / "shared" / "cfg_test.json"
+
+    def tearDown(self):
+        self.path.unlink(missing_ok=True)
+
+    def test_round_trip_and_exact_keys(self):
+        cfg = C.defaults()
+        cfg["density"]["low_max"] = 12.5
+        cfg["extra"] = {"x": 1}                       # never written
+        cfg["proc"]["bogus"] = 3
+        C.save(cfg, self.path)
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(list(raw), list(C.DEFAULTS))
+        self.assertEqual({s: set(v) for s, v in raw.items()}, {s: set(v) for s, v in C.DEFAULTS.items()})
+        loaded, problems = C.load(self.path)
+        self.assertEqual(problems, [])
+        self.assertEqual(loaded["density"]["low_max"], 12.5)
+
+    def test_invalid_config_is_not_saved(self):
+        cfg = C.defaults()
+        cfg["density"]["low_max"] = 50
+        with self.assertRaises(ValueError):
+            C.save(cfg, self.path)
+        self.assertFalse(self.path.exists())
+
+    def test_missing_file_gives_defaults(self):
+        cfg, problems = C.load(TEST_ROOT / "shared" / "nope.json")
+        self.assertEqual(cfg, C.defaults())
+        self.assertEqual(problems, [])
+
+    def test_merge_drops_unknown_keys(self):
+        cfg = C.merge_defaults({"density": {"low_max": 9, "lowmax": 1}, "junk": {}})
+        self.assertEqual(cfg["density"]["low_max"], 9)
+        self.assertNotIn("lowmax", cfg["density"])
+        self.assertNotIn("junk", cfg)
+
+
+class HelpersTest(unittest.TestCase):
+    def test_clean_number(self):
+        p = {(q.section, q.key): q for q in C.PARAMS}
+        self.assertEqual(C.clean_number(p["density", "low_max"], 0.1 + 0.2), 0.3)
+        self.assertEqual(C.clean_number(p["background", "alpha"], 0.010000000000000002), 0.01)
+        self.assertEqual(C.clean_number(p["proc", "width"], 640.0), 640)
+        self.assertIsInstance(C.clean_number(p["proc", "width"], 640.0), int)
+
+    def test_run_id_is_folder_safe(self):
+        self.assertRegex(C.new_run_id(), r"^\d{8}_\d{6}$")
+
+    def test_roi_area(self):
+        self.assertAlmostEqual(C.roi_area([0, 1, 1, 0], [0, 0, 1, 1]), 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,81 @@
+import json
+import shutil
+import unittest
+
+from frontend.tests import TEST_ROOT
+from lib import io
+
+
+class IoTest(unittest.TestCase):
+    def setUp(self):
+        self.shared = TEST_ROOT / "shared_io"
+        self.shared.mkdir(exist_ok=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.shared, ignore_errors=True)
+
+    def test_root_points_at_test_folder(self):
+        self.assertEqual(io.ROOT, TEST_ROOT)
+        self.assertEqual(io.SHARED, TEST_ROOT / "shared")
+
+    def test_read_json(self):
+        p = self.shared / "s.json"
+        self.assertIsNone(io.read_json(p))
+        p.write_text("{not json", encoding="utf-8")
+        self.assertIsNone(io.read_json(p))
+        p.write_text("[1, 2]", encoding="utf-8")
+        self.assertIsNone(io.read_json(p), "only objects")
+        p.write_text('{"state": "running"}', encoding="utf-8")
+        self.assertEqual(io.read_json(p), {"state": "running"})
+
+    def test_write_text_atomic_replaces(self):
+        p = self.shared / "a.txt"
+        p.write_text("old", encoding="utf-8")
+        io.write_text_atomic(p, "new")
+        self.assertEqual(p.read_text(encoding="utf-8"), "new")
+        self.assertFalse((self.shared / "a.txt.tmp").exists())
+
+    def test_write_command(self):
+        io.write_command("stop")
+        self.assertEqual(io.COMMAND_PATH.read_text(encoding="utf-8"), "stop")
+        io.COMMAND_PATH.unlink()
+        with self.assertRaises(ValueError):
+            io.write_command("dance")
+
+    def test_read_history_tail(self):
+        p = self.shared / "history.csv"
+        rows = ["timestamp,frame_idx,occupancy_raw,occupancy_smooth,label,blob_count,fps"]
+        rows += [f"2026-11-28T10:00:{i:02d},{i},{i}.0,{i}.5,LOW,1,8.0" for i in range(10)]
+        p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        df = io.read_history(p, last_n=3)
+        self.assertEqual(list(df["frame_idx"]), [7, 8, 9])
+        self.assertTrue(str(df["timestamp"].dtype).startswith("datetime64"))
+        self.assertIsNone(io.read_history(self.shared / "missing.csv"))
+
+    def test_archive_outputs(self):
+        self.assertIsNone(io.archive_outputs(self.shared), "nothing to archive")
+        (self.shared / "status.json").write_text(json.dumps({"run_id": "run_x"}), encoding="utf-8")
+        (self.shared / "history.csv").write_text("h\n", encoding="utf-8")
+        (self.shared / "mask.jpg").write_bytes(b"jpg")
+        (self.shared / "config.json").write_text("{}", encoding="utf-8")
+        dest = io.archive_outputs(self.shared)
+        self.assertEqual(dest, self.shared / "runs" / "run_x")
+        for name in ("status.json", "history.csv", "mask.jpg", "config.json"):
+            self.assertTrue((dest / name).exists(), name)
+        self.assertFalse((self.shared / "status.json").exists(), "outputs moved")
+        self.assertTrue((self.shared / "config.json").exists(), "config copied, still current")
+
+        (self.shared / "status.json").write_text(json.dumps({"run_id": "run_x"}), encoding="utf-8")
+        self.assertEqual(io.archive_outputs(self.shared).name, "run_x_2", "no overwrite")
+
+    def test_list_videos(self):
+        folder = self.shared / "vids"
+        folder.mkdir()
+        for name in ("b.mp4", "a.AVI", "notes.txt", "c.mov"):
+            (folder / name).write_bytes(b"")
+        self.assertEqual([p.name for p in io.list_videos(folder)], ["a.AVI", "b.mp4", "c.mov"])
+        self.assertEqual(io.list_videos(self.shared / "missing"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

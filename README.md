@@ -4,6 +4,29 @@ MATLAB (Image Processing Toolbox) backend, Python + Streamlit frontend. The full
 specification is [docs/SPEC.md](docs/SPEC.md). Setup and demo instructions are
 written in milestone M8.
 
+## Running the app
+
+Double-click `run.bat`, or from the repository root:
+
+```
+.venv\Scripts\streamlit run frontend/app.py
+```
+
+1. **Setup**: choose a video from `data/videos`, click the corners of the road area on
+   the first frame (Undo / Clear / Reset to saved), adjust parameters, **Save**.
+2. **Live Monitor**: **Start** (MATLAB takes 10 to 30 s to start, then builds the
+   background), watch the panels, label and chart, **Stop** when done.
+
+MATLAB is found through `frontend/settings.toml` (`matlab_exe`), then `matlab` on
+PATH, then `C:\Program Files\MATLAB\R*\bin\matlab.exe`.
+
+Frontend tests (Python standard library `unittest` and Streamlit's `AppTest`; they use
+a temporary folder, never the real `shared/`):
+
+```
+.venv\Scripts\python -m unittest discover -s frontend/tests -t .
+```
+
 ## Running the backend
 
 All commands run from the repository root. Put a clip at `data/videos/clip1.mp4`
@@ -217,6 +240,38 @@ and recorded here.
   so smoothing and dwell behave as at real-time speed. After bootstrapping it rewinds
   to t = 0 so its rows line up with ground truth labelled from the start of the clip.
 
+### Streamlit frontend (M4)
+
+- **Pages**: `frontend/app.py` uses `st.navigation` with Setup and Live Monitor
+  (Analysis and Evaluation come in M6).
+- **Run archiving is done in M4**: Start moves the previous run's status.json,
+  history.csv and images into `shared/runs/<run_id>/` (and copies config.json there),
+  as the SPEC 7.1 startup sequence says, so a new run never overwrites the last one.
+  The Analysis page that reads these archives is M6.
+- **Stale processes from an earlier Streamlit session** (SPEC 7.2) are left to M7. The
+  ProcessManager (held in `st.cache_resource`) starts MATLAB, stops it (write `stop`,
+  wait 5 s for a final state, give MATLAB up to 10 s more to exit because its own
+  shutdown takes about 5 s, then kill the whole process tree), detects a dead process
+  and shows its last stderr lines. MATLAB output goes to `shared/logs/`.
+- **Live source types are shown but disabled** until M5; only "Video file" works.
+- **config.json is always written complete**: every SPEC 4.1 key, nothing else
+  (the backend rejects unknown keys), atomically. Widget ranges equal the backend's
+  rules or are narrower, and cross-field rules (low_max < high_min, alpha_slow <=
+  alpha, shadow low < high, ROI >= 3 points with area) are checked before Save is
+  enabled. A test checks the UI defaults against the SPEC 4.1 example, which the
+  MATLAB tests also check, so both sides share the same defaults.
+- **ROI clicks**: the first frame is shown 800 px wide; each click is divided by the
+  displayed width/height, so the ROI is stored as fractions. The click component
+  returns its last click on every rerun; its `unix_time` field tells new clicks apart.
+- **Saving while running** applies through hot reload (M3); the page says so.
+- **Python tests use `unittest`**, not pytest, so no new dependency was added.
+
+M4 acceptance (in the browser, on clip1.mp4): chose the video, cleared the ROI,
+clicked a 5-point ROI around the left carriageway, saved, pressed Start (previous run
+archived, "Starting MATLAB", then live panels, label, metrics and chart updating at
+about 12 to 16 fps), pressed Stop (state stopped, last values kept, MATLAB exited, no
+stderr output).
+
 ### Performance (clip1.mp4, 1280x720 at 30 fps, 640 px processing, frame_step 2)
 
 Measured end to end (decode, processing, writing all outputs) on the development
@@ -246,8 +301,9 @@ would need a new config field) and `adapthisteq` (SPEC 5.4 allows falling back t
   and are marked as foreground. Because the background is only updated away from
   foreground pixels (SPEC 5.3), those pixels are never corrected; only the automatic
   reset (80% of the ROI) would clear them. Workaround: draw the ROI on one carriageway
-  so it excludes the pole. A real fix needs a SPEC change (for example a very slow
-  update of foreground pixels too).
+  so it excludes the pole; in the M4 run this removed the pole strip, but short
+  diagonal strips along high-contrast lane and barrier edges still appear. A real fix
+  needs a SPEC change (for example a very slow update of foreground pixels too).
 
 - **Touching vehicles merge.** Closing with radius 5 joins vehicles less than about
   10 px apart into one blob, so `blob_count` undercounts in dense traffic. Occupancy

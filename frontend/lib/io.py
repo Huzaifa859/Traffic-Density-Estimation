@@ -1,0 +1,140 @@
+"""Reading and writing the shared/ folder files (docs/SPEC.md section 4).
+
+The backend replaces its output files atomically, but on Windows a read can
+still hit the instant of a swap (file briefly missing or locked). A stress
+test on the real backend saw this on about 0.2% of reads, so every read here
+retries a few times and returns None instead of raising.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+# Repository root. TRAFFIC_ROOT overrides it (used by the tests).
+ROOT = Path(os.environ.get("TRAFFIC_ROOT", Path(__file__).resolve().parents[2]))
+SHARED = ROOT / "shared"
+VIDEOS = ROOT / "data" / "videos"
+CONFIG_PATH = SHARED / "config.json"
+STATUS_PATH = SHARED / "status.json"
+HISTORY_PATH = SHARED / "history.csv"
+COMMAND_PATH = SHARED / "command.txt"
+RUNS = SHARED / "runs"
+IMAGE_NAMES = ("annotated.jpg", "background.jpg", "mask.jpg", "processed.jpg")
+RUN_FILES = ("status.json", "history.csv", "config.json") + IMAGE_NAMES
+
+# SPEC 4.4: retry a swap-in-progress file up to 5 times, 5 ms apart.
+RETRIES = 5
+RETRY_DELAY_S = 0.005
+
+
+def read_bytes(path: Path) -> bytes | None:
+    """File content, or None if it stays missing/locked through the retries."""
+    for _ in range(RETRIES):
+        try:
+            return Path(path).read_bytes()
+        except (FileNotFoundError, PermissionError):
+            time.sleep(RETRY_DELAY_S)
+    return None
+
+
+def read_json(path: Path) -> dict | None:
+    """Parsed JSON object, or None if missing, locked or not valid JSON."""
+    for _ in range(RETRIES):
+        data = read_bytes(path)
+        if data is None:
+            return None
+        try:
+            value = json.loads(data.decode("utf-8"))
+            return value if isinstance(value, dict) else None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            time.sleep(RETRY_DELAY_S)
+    return None
+
+
+def read_history(path: Path = HISTORY_PATH, last_n: int | None = None) -> pd.DataFrame | None:
+    """history.csv as a DataFrame (optionally only the last rows), or None."""
+    for _ in range(RETRIES):
+        data = read_bytes(path)
+        if data is None:
+            return None
+        try:
+            from io import BytesIO
+
+            df = pd.read_csv(BytesIO(data))
+            df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
+            return df.tail(last_n).reset_index(drop=True) if last_n else df
+        except (pd.errors.ParserError, pd.errors.EmptyDataError, KeyError, UnicodeDecodeError):
+            time.sleep(RETRY_DELAY_S)
+    return None
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write to a temp file, then os.replace it over path (retrying while locked)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    last_error: Exception | None = None
+    for _ in range(RETRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as e:  # the backend is reading it right now
+            last_error = e
+            time.sleep(RETRY_DELAY_S)
+    raise OSError(f"Could not replace {path}: {last_error}")
+
+
+def write_command(word: str) -> None:
+    """command.txt holds one word per write (SPEC 4.2)."""
+    if word not in ("stop", "recalibrate"):
+        raise ValueError(f"Unknown command {word!r}")
+    write_text_atomic(COMMAND_PATH, word)
+
+
+def archive_outputs(shared: Path = SHARED) -> Path | None:
+    """Move the previous run's files into shared/runs/<run_id>/ (SPEC 4.5).
+
+    The run id comes from the old status.json; without one a timestamp is
+    used. config.json is copied (not moved) so its settings are kept with
+    the run and remain the current config. Returns the archive folder, or
+    None if there was nothing to archive.
+    """
+    shared = Path(shared)
+    present = [n for n in RUN_FILES if (shared / n).exists() and n != "config.json"]
+    if not present:
+        return None
+    status = read_json(shared / "status.json") or {}
+    run_id = str(status.get("run_id") or "") or datetime.now().strftime("previous_%Y%m%d_%H%M%S")
+    if run_id == "unknown":
+        run_id = datetime.now().strftime("unknown_%Y%m%d_%H%M%S")
+    dest = shared / "runs" / run_id
+    suffix = 1
+    while dest.exists():
+        suffix += 1
+        dest = shared / "runs" / f"{run_id}_{suffix}"
+    dest.mkdir(parents=True)
+    for name in present:
+        for _ in range(RETRIES):
+            try:
+                shutil.move(str(shared / name), str(dest / name))
+                break
+            except PermissionError:
+                time.sleep(RETRY_DELAY_S)
+    if (shared / "config.json").exists():
+        shutil.copy2(shared / "config.json", dest / "config.json")
+    return dest
+
+
+def list_videos(folder: Path = VIDEOS) -> list[Path]:
+    """Video files in data/videos, sorted by name."""
+    exts = {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".wmv"}
+    if not Path(folder).is_dir():
+        return []
+    return sorted(p for p in Path(folder).iterdir() if p.suffix.lower() in exts)
