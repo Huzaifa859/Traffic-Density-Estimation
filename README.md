@@ -77,7 +77,39 @@ and recorded here.
   threshold used, the Otsu value before the floor, the mask before shadow removal and
   the shadow mask, for debugging.
 
+### Mask cleaning and blobs
+
+- **`cleanMask(fg, cfg, roi, state)` instead of the SPEC's `cleanMask(fg, cfg)`.**
+  The SPEC also requires strel objects created once (not per frame) and a final
+  intersection with the ROI, and the two-argument signature can do neither.
+  `initState` builds `state.se.open` and `state.se.close`; reusing them saves about
+  2 ms per frame at 640 px.
+- **Operation order**: `imopen` (disk `open_radius`) → `imclose` (disk `close_radius`)
+  → `imfill(..., 'holes')` if `fill_holes` → `& roi`. The disks use MATLAB's default
+  `strel('disk', r)`, which is a close approximation of a disk. A radius of 0 skips
+  that step. No other operations are applied.
+- **Stale structuring elements are an error.** `state.se` records the radii it was
+  built with. If the config's radii differ, `cleanMask` raises
+  `traffic:mask:staleState` instead of silently using the old elements. Morphology
+  changes apply immediately on hot reload (SPEC 4.1), so the main loop must rebuild
+  them (M3).
+- **Area filter**: components with area `< min_area_frac * nnz(roi)` are removed; a
+  component of exactly that size is kept. The SPEC has no maximum-area setting, so
+  none is applied.
+- **`blobs` also has `area`, `centroid` and `minArea`** besides the SPEC's `count` and
+  `bbox`. `bbox` follows the `regionprops` convention `[x y width height]`, with x, y
+  at the top-left pixel's outer edge.
+
 ### Known limitations (to check on real footage)
+
+- **Touching vehicles merge.** Closing with radius 5 joins vehicles less than about
+  10 px apart into one blob, so `blob_count` undercounts in dense traffic. Occupancy
+  (pixel area) is not affected by the merge itself, but closing also fills the gaps
+  between vehicles, which raises occupancy slightly in queues.
+- **Fixed pixel radii.** `open_radius` and `close_radius` are in processed pixels, so
+  their effect depends on `proc.width` and on how large vehicles appear. Distant
+  vehicles near the top of the ROI can be small enough for the opening to remove
+  them. `min_area_frac` has the same issue, since it is one limit for the whole ROI.
 
 - **Gray vehicles can be removed as shadows.** On a gray road, a gray vehicle whose
   brightness is between `shadow_v_lo` and `shadow_v_hi` of the road has the same hue
