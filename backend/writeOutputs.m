@@ -3,7 +3,8 @@ function state = writeOutputs(sharedDir, r, bg, roi, info, state, cfg)
 %   state = writeOutputs(sharedDir, r, bg, roi, info, state, cfg)
 %     r     result of processFrame: rgb, g, fg, blobs, occ, occS, label
 %     bg    current background model
-%     info  runId, frameIdx, fps, tNow (s)
+%     info  runId, frameIdx, fps, tNow (s), optional message (status.json
+%           "message", for example a rejected config change)
 %
 %   Images, all at the processed size and written atomically as JPEG with
 %   cfg.output.jpeg_quality:
@@ -30,6 +31,10 @@ writeJpeg(uint8(r.fg) * 255, fullfile(sharedDir, 'mask.jpg'), q);
 writeJpeg(uint8(bg.rgb), fullfile(sharedDir, 'background.jpg'), q);
 writeJpeg(r.g, fullfile(sharedDir, 'processed.jpg'), q);
 
+message = '';
+if isfield(info, 'message')
+    message = info.message;
+end
 writeStatus(sharedDir, info.runId, 'running', struct( ...
     'frame_idx', info.frameIdx, ...
     'fps', info.fps, ...
@@ -38,7 +43,8 @@ writeStatus(sharedDir, info.runId, 'running', struct( ...
     'label', r.label, ...
     'blob_count', r.blobs.count, ...
     'bg_age_s', posixtime(datetime('now')) - bg.builtAt, ...
-    'progress', 1));
+    'progress', 1, ...
+    'message', message));
 
 if info.tNow - state.out.lastHistoryT >= cfg.output.history_every_s
     appendHistory(fullfile(sharedDir, 'history.csv'), ~state.out.historyStarted, info, r);

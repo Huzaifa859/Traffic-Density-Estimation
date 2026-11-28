@@ -99,6 +99,18 @@ tc.verifyGreaterThan(nnz(m & car) / nnz(car), 0.95, 'car pixels found');
 tc.verifyLessThan(nnz(m & ~car), 0.05 * nnz(car), 'little else marked');
 end
 
+function testEndedStatusKeepsLastValues(tc)
+trafficBackend(writeCfg(tc));
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'ended');
+tc.verifyTrue(any(strcmp(s.label, {'LOW', 'MEDIUM', 'HIGH'})), 'label kept after the run');
+tc.verifyGreaterThan(s.occupancy_raw, 0);
+tc.verifyGreaterThan(s.blob_count, 0);
+tc.verifyEqual(s.fps, 0, 'not processing any more');
+h = readtable(fullfile(tc.TestData.dir, 'history.csv'), 'TextType', 'string');
+tc.verifyEqual(s.occupancy_raw, h.occupancy_raw(end), 'AbsTol', 0.011);
+end
+
 function testStopCommandExitsCleanly(tc)
 writeCommand(tc, 'stop');
 cfgPath = writeCfg(tc, struct('source', struct('mode', 'file', 'path', tc.TestData.video, 'loop', true)));
@@ -130,6 +142,17 @@ tc.verifyError(@() trafficBackend(p), 'traffic:config:badValue');
 s = readStatus(tc);
 tc.verifyEqual(s.state, 'error');
 tc.verifySubstring(s.message, 'density.low_max');
+tc.verifyEqual(s.run_id, 'itest', 'run id read from the raw file even though validation failed');
+end
+
+function testUnreadableConfigGivesErrorState(tc)
+p = fullfile(tc.TestData.dir, 'config.json');
+fid = fopen(p, 'w'); fwrite(fid, '{"proc": {'); fclose(fid);
+tc.verifyError(@() trafficBackend(p), 'traffic:config:badJson');
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'error');
+tc.verifyEqual(s.run_id, 'unknown');
+tc.verifySubstring(s.message, 'not valid JSON');
 end
 
 function testMissingVideoGivesErrorState(tc)

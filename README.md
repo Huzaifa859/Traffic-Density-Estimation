@@ -172,14 +172,47 @@ and recorded here.
 - **history.csv**: the first row of a run replaces any older file. Archiving previous
   runs is the UI's job (M6), so running the backend twice by hand overwrites the first
   run's history.
-- **Commands in M1**: `stop` and `recalibrate` are handled. Unknown words are ignored
-  with a warning. Config hot reload is milestone M3.
+- **Commands**: `stop` and `recalibrate` are handled. Unknown words are ignored with a
+  warning.
 - **After any recalibration** (manual or automatic) the label restarts from the plain
   thresholds, as for the first label after bootstrap.
 - **Error and exit states**: any error writes `state=error` with the message and is
-  rethrown, so `matlab -batch` exits with a non-zero code. If MATLAB exits while the
-  state still says starting/bootstrapping/running (for example Ctrl+C), an
-  `onCleanup` handler writes `state=stopped`.
+  rethrown, so `matlab -batch` exits with a non-zero code (verified: 1 on error, 0
+  after `stop`). If MATLAB exits while the state still says
+  starting/bootstrapping/running (for example Ctrl+C), an `onCleanup` handler writes
+  `state=stopped`. The final `stopped` / `ended` status keeps the last frame's values
+  (label, occupancy, blob count) with `fps` 0, so the UI can keep showing them.
+- **`run_id` on a config error**: read from the raw JSON before validation, so an
+  invalid config still reports the run it belongs to (`unknown` only if the file
+  cannot be parsed at all).
+
+### Hot reload (M3)
+
+- **`reloadConfigIfChanged`** (the SPEC pseudocode's name) checks the config at most
+  once per second. It compares the file's **content** with the last applied content
+  instead of the modification time (just as cheap for a small file, and two edits in
+  the same second are not missed).
+- **What each change rebuilds**:
+
+  | Changed section | Action |
+  |---|---|
+  | `source` | reopen the source, then as below |
+  | `roi`, `proc`, `preprocess` | re-bootstrap: new ROI mask, background and state (label restarts from plain thresholds) |
+  | `morphology`, `perspective` | rebuild the structuring elements / perspective weights |
+  | everything else | applies from the next frame |
+  | `run.id` | ignored while running (it names this run) |
+
+  The new objects are built first and only swapped in if that succeeds;
+  `history.csv` continues across a re-bootstrap.
+- **Invalid config while running is not applied.** At startup an invalid config is an
+  error (`state=error`, exit). During a run the backend keeps the last good config,
+  stays `running`, and `status.json` `message` says
+  `Config change not applied: <reason>` until the file is fixed or reverted. A file
+  that fails to parse is retried once a second later before being reported, in case
+  it was caught mid-write.
+- **Measured on clip1.mp4**: a threshold edit changed the label 1.02 s after the file
+  was written; an invalid edit was reported in 1.05 s; an ROI edit started
+  re-bootstrapping after 1.2 s and was running again 4.1 s later.
 - **`evaluateOffline`** uses video time (frame timestamps) instead of the wall clock,
   so smoothing and dwell behave as at real-time speed. After bootstrapping it rewinds
   to t = 0 so its rows line up with ground truth labelled from the start of the clip.
