@@ -12,6 +12,8 @@ from lib import io
 
 SETUP = str(FRONTEND / "pages" / "1_Setup.py")
 MONITOR = str(FRONTEND / "pages" / "2_Live_Monitor.py")
+ANALYSIS = str(FRONTEND / "pages" / "3_Analysis.py")
+EVALUATION = str(FRONTEND / "pages" / "4_Evaluation.py")
 
 
 def write_video(path, frames=5):
@@ -167,6 +169,78 @@ class MonitorPageTest(unittest.TestCase):
         self.assertFalse(at.exception)
         self.assertTrue(any("Video file not found" in e.value for e in at.error))
 
+
+class AnalysisEvaluationPagesTest(unittest.TestCase):
+    """Analysis and Evaluation pages on an archived live run and an offline evaluation."""
+
+    def setUp(self):
+        import shutil
+        shutil.rmtree(io.RUNS, ignore_errors=True)
+        for name in io.RUN_FILES:
+            (io.SHARED / name).unlink(missing_ok=True)
+        cfg = C.defaults()
+        # live run archive: history + config (masked URL)
+        live = io.RUNS / "20261128_100000"
+        live.mkdir(parents=True)
+        rows = ["timestamp,frame_idx,occupancy_raw,occupancy_smooth,label,blob_count,fps"]
+        rows += [f"2026-11-28T10:00:{i:02d},{i},{v},{v},{lab},1,8.0"
+                 for i, (v, lab) in enumerate([(5, "LOW")] * 6 + [(20, "MEDIUM")] * 3 + [(40, "HIGH")])]
+        (live / "history.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        live_cfg = json.loads(json.dumps(cfg))
+        live_cfg["source"] = {"mode": "live", "path": "rtsp://admin:***@10.0.0.5/s1", "loop": False}
+        (live / "config.json").write_text(json.dumps(live_cfg), encoding="utf-8")
+        # offline evaluation of "evalclip": 20 s, LOW / MEDIUM / HIGH blocks
+        ev = io.RUNS / "eval_evalclip_20261128_110000"
+        ev.mkdir(parents=True)
+        occ = [5] * 10 + [20] * 5 + [40] * 5
+        labs = ["LOW"] * 10 + ["MEDIUM"] * 5 + ["HIGH"] * 5
+        (ev / "eval.csv").write_text("t_s,occupancy_smooth,label\n" + "".join(
+            f"{t},{o},{l}\n" for t, (o, l) in enumerate(zip(occ, labs))), encoding="utf-8")
+        ev_cfg = json.loads(json.dumps(cfg))
+        ev_cfg["source"] = {"mode": "file", "path": "data/videos/evalclip.mp4", "loop": False}
+        (ev / "config.json").write_text(json.dumps(ev_cfg), encoding="utf-8")
+        import os, time
+        os.utime(ev / "eval.csv", (time.time() + 5, time.time() + 5))     # newest
+        gt_dir = TEST_ROOT / "data" / "groundtruth"
+        gt_dir.mkdir(parents=True, exist_ok=True)
+        # 4 windows: LOW LOW MEDIUM HIGH (all correct) -> 100%
+        (gt_dir / "evalclip.csv").write_text("start_s,end_s,label\n0,5,LOW\n5,10,LOW\n10,15,MEDIUM\n15,20,HIGH\n",
+                                             encoding="utf-8")
+
+    def test_analysis_shows_summary(self):
+        at = AppTest.from_file(ANALYSIS, default_timeout=30).run()
+        self.assertFalse(at.exception, at.exception)
+        metrics = {m.label: m.value for m in at.metric}
+        self.assertEqual(metrics["Duration"], "0:19", "newest run (the evaluation) selected")
+        self.assertEqual(metrics["Time LOW"], "50%")
+        at.selectbox[0].set_value(at.selectbox[0].options and
+                                  [o for o in at.selectbox[0].options if "20261128_100000" in o][0]).run()
+        self.assertFalse(at.exception, at.exception)
+        metrics = {m.label: m.value for m in at.metric}
+        self.assertEqual(metrics["Peak occupancy"], "40.0%")
+        self.assertEqual(metrics["Time MEDIUM"], "30%")
+        self.assertTrue(any("***" in c.value for c in at.caption), "stream password stays masked")
+        self.assertEqual(len(at.get("download_button")), 1)
+
+    def test_evaluation_scores_and_sweep(self):
+        at = AppTest.from_file(EVALUATION, default_timeout=60).run()
+        self.assertFalse(at.exception, at.exception)
+        at.radio(key="eval_source").set_value("Use an existing result").run()
+        self.assertFalse(at.exception, at.exception)
+        metrics = {m.label: m.value for m in at.metric}
+        self.assertEqual(metrics["Accuracy"], "100.0%")
+        self.assertEqual(metrics["Windows evaluated"], "4")
+        self.assertEqual(metrics["Best accuracy"], "100.0%")
+        self.assertIn("Current thresholds (plain)", metrics)
+        self.assertGreaterEqual(len(at.dataframe), 2, "per-class table and sweep table")
+
+    def test_evaluation_rejects_bad_labels(self):
+        (TEST_ROOT / "data" / "groundtruth" / "evalclip.csv").write_text("start_s,end_s,label\n0,5,JAM\n",
+                                                                         encoding="utf-8")
+        at = AppTest.from_file(EVALUATION, default_timeout=60).run()
+        at.radio(key="eval_source").set_value("Use an existing result").run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertTrue(any("Unknown label" in e.value for e in at.error))
 
 if __name__ == "__main__":
     unittest.main()

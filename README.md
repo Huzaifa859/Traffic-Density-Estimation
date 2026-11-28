@@ -16,6 +16,29 @@ Double-click `run.bat`, or from the repository root:
    the first frame (Undo / Clear / Reset to saved), adjust parameters, **Save**.
 2. **Live Monitor**: **Start** (MATLAB takes 10 to 30 s to start, then builds the
    background), watch the panels, label and chart, **Stop** when done.
+3. **Analysis**: pick any run (newest first; earlier runs are archived in
+   `shared/runs/`) to see its duration, mean and peak occupancy, time per class, the
+   occupancy chart over the LOW / MEDIUM / HIGH bands, and download its CSV.
+4. **Evaluation**: run an offline evaluation of a clip (or pick an earlier result),
+   choose its ground-truth labels, and get accuracy, per-class precision and recall, a
+   confusion matrix and a threshold sweep.
+
+### Ground-truth labels (for the Evaluation page)
+
+One CSV per clip in `data/groundtruth/`, named after the clip (`clip1.csv` for
+`clip1.mp4`), with columns `start_s,end_s,label`:
+
+```
+start_s,end_s,label
+0,5,LOW
+5,10,MEDIUM
+10,15,HIGH
+```
+
+Times are seconds of the video as a player shows them while it plays. Use 5-second
+windows, LOW / MEDIUM / HIGH, labelled by two people with disagreements resolved; at
+least 150 windows across clips, roughly balanced (SPEC section 10). Choose thresholds
+on tuning clips with the sweep, then report accuracy on different test clips.
 
 MATLAB is found through `frontend/settings.toml` (`matlab_exe`), then `matlab` on
 PATH, then `C:\Program Files\MATLAB\R*\bin\matlab.exe`.
@@ -333,6 +356,34 @@ Start, bootstrap, live panels at about 7 fps (grabber limit 10 fps), clean Stop.
 "reconnecting" within 1 s and the backend's "No new frames..." message from 2 s;
 camera restarted -> connected and processing again 2 s later; clean Stop; the URL
 appeared in no log or status file. Not yet tested with a real phone.
+
+### Analysis and Evaluation (M6)
+
+- **Run archiving** was already done in M4; M6 adds the pages and `lib/metrics.py`
+  (pandas, numpy and scikit-learn on labels only).
+- **Evaluation uses offline evaluations, not Live Monitor histories.** Ground truth is
+  in video time, but a file-mode run's `history.csv` has wall-clock timestamps (it
+  starts after the bootstrap, runs faster or slower than real time and loops), so it
+  cannot be lined up with labels. The Evaluation page runs `evaluateOffline` on a clip
+  with the current Setup settings and stores the result as `shared/runs/eval_<clip>_<time>/`
+  (`eval.csv`, `config.json`, `meta.json`). Live runs can still be picked, with a
+  warning that their times are counted from the first history row.
+- **Window labels**: each ground-truth window gets the most common per-second label in
+  it (`start_s <= t < end_s`); a tie goes to the label of the window's mean occupancy.
+  Windows with no prediction rows are counted separately, not as errors.
+- **Threshold sweep**: plain thresholds (`<= low_max` LOW, `>= high_min` HIGH) on the
+  logged smoothed occupancy, without hysteresis or dwell, for low_max 2-30% and
+  high_min 5-60% in steps of 1 (pairs with low_max < high_min). Shown as a heatmap, a
+  top-20 table and a CSV download. Because hysteresis and dwell are left out, the
+  sweep's value for the current thresholds can differ slightly from the main result.
+- **Video time** in `eval.csv` follows the frames' own timestamps, the clock a player
+  uses while playing. On `clip1.mp4` these run to 150.4 s although the file's header
+  says 144.1 s (4509 frames at 29.97 fps); OpenCV reports the same frame timestamps.
+- M6 acceptance (browser, clip1.mp4): a finished run shown in Analysis; an offline
+  evaluation started from the page finished in about a minute and was selected; with a
+  temporary made-up label file (deleted afterwards) the page gave accuracy, per-class
+  scores, the confusion matrix and the sweep, and the sweep's best pair (6% / 9%) was
+  exactly the rule used to make those labels. No real ground truth exists yet.
 
 ### End-to-end check before M6
 

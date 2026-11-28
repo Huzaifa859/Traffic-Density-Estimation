@@ -7,6 +7,7 @@ which would block a process once the pipe buffer fills).
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 import shutil
@@ -106,8 +107,12 @@ class ProcessManager:
         self.matlab_exe = matlab_exe
         self.proc: subprocess.Popen | None = None
         self.grabber: subprocess.Popen | None = None
+        self.eval_proc: subprocess.Popen | None = None
+        self.eval_dir: Path | None = None
+        self.eval_started: float | None = None
         self._logs: list = []
         self._grabber_logs: list = []
+        self._eval_logs: list = []
         self.started_at: float | None = None
 
     # ============================================================ backend
@@ -258,6 +263,59 @@ class ProcessManager:
         finally:
             self.stop_grabber()
 
+    # ================================================= offline evaluation
+    def eval_running(self) -> bool:
+        return self.eval_proc is not None and self.eval_proc.poll() is None
+
+    def eval_exit_code(self) -> int | None:
+        return None if self.eval_proc is None else self.eval_proc.poll()
+
+    def eval_stderr_tail(self, n: int = 15) -> str:
+        return _tail(LOG_DIR / "eval_stderr.txt", n)
+
+    def start_eval(self, video: str, cfg: dict) -> Path:
+        """Run backend/evaluateOffline on a video with the given settings.
+
+        Creates shared/runs/eval_<clip>_<time>/ with config.json (source set
+        to the video, so no stream URL is stored) and meta.json; MATLAB writes
+        eval.csv there when it finishes. Returns the run folder.
+        """
+        if self.eval_running():
+            raise RuntimeError("An evaluation is already running.")
+        exe = self.matlab_exe or find_matlab()
+        if not exe:
+            raise RuntimeError("MATLAB was not found. Set matlab_exe in frontend/settings.toml.")
+        self.matlab_exe = exe
+        video_path = Path(video) if Path(video).is_absolute() else io.ROOT / video
+        if not video_path.is_file():
+            raise FileNotFoundError(f"Video file not found: {video_path}")
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        run_dir = io.RUNS / f"eval_{re.sub(r'[^A-Za-z0-9_-]', '_', video_path.stem)}_{stamp}"
+        run_dir.mkdir(parents=True)
+        run_cfg = {s: dict(v) for s, v in cfg.items()}
+        run_cfg["source"] = {"mode": "file", "path": str(video), "loop": False}
+        (run_dir / "config.json").write_text(json.dumps(run_cfg, indent=2), encoding="utf-8")
+        (run_dir / "meta.json").write_text(json.dumps(
+            {"kind": "offline evaluation", "video": str(video), "started": stamp}), encoding="utf-8")
+        q = lambda p: str(p).replace("'", "''")           # MATLAB single-quoted string
+        command = (f"addpath('backend'); evaluateOffline('{q(video_path)}', "
+                   f"'{q(run_dir / 'config.json')}', '{q(run_dir / 'eval.csv')}')")
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        self._close(self._eval_logs)
+        out = open(LOG_DIR / "eval_stdout.txt", "w", encoding="utf-8")
+        err = open(LOG_DIR / "eval_stderr.txt", "w", encoding="utf-8")
+        self._eval_logs = [out, err]
+        self.eval_proc = subprocess.Popen([exe, "-batch", command], cwd=str(io.ROOT), stdout=out,
+                                          stderr=err, stdin=subprocess.DEVNULL, creationflags=self._flags())
+        self.eval_dir = run_dir
+        self.eval_started = time.time()
+        return run_dir
+
+    def cancel_eval(self) -> None:
+        if self.eval_running():
+            _kill_tree(self.eval_proc)
+        self._close(self._eval_logs)
+
     # ============================================================ helpers
     @staticmethod
     def _flags() -> int:
@@ -278,3 +336,4 @@ class ProcessManager:
     def _close_logs(self) -> None:
         self._close(self._logs)
         self._close(self._grabber_logs)
+        self._close(self._eval_logs)

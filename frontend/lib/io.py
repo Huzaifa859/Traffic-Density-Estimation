@@ -148,6 +148,37 @@ def mask_url(text: str) -> str:
                   lambda m: f"{m.group('scheme')}{m.group('user')}:***@", text)
 
 
+def list_runs(shared: Path = SHARED) -> list[dict]:
+    """Runs with data, newest first.
+
+    Each item: name (shown to the user), path (folder), kind ("history" for a
+    backend run, "eval" for an offline evaluation), data (CSV path), config
+    (dict or {}), mode ("file"/"live"/""), current (True for the not yet
+    archived outputs in shared/).
+    """
+    shared = Path(shared)
+    found = []
+    candidates = [(shared, True)] + [(p, False) for p in sorted((shared / "runs").glob("*")) if p.is_dir()]
+    for folder, current in candidates:
+        if (folder / "eval.csv").is_file():
+            kind, data = "eval", folder / "eval.csv"
+        elif (folder / "history.csv").is_file():
+            kind, data = "history", folder / "history.csv"
+        else:
+            continue
+        cfg = read_json(folder / "config.json") or {}
+        status = read_json(folder / "status.json") or {}
+        name = f"{status.get('run_id', folder.name)} (current run)" if current else folder.name
+        found.append({"name": name, "path": folder, "kind": kind, "data": data, "config": cfg,
+                      "mode": cfg.get("source", {}).get("mode", ""), "current": current,
+                      "mtime": data.stat().st_mtime})
+    return sorted(found, key=lambda r: r["mtime"], reverse=True)
+
+
+def list_ground_truth(folder: Path = ROOT / "data" / "groundtruth") -> list[Path]:
+    return sorted(Path(folder).glob("*.csv")) if Path(folder).is_dir() else []
+
+
 def list_videos(folder: Path = VIDEOS) -> list[Path]:
     """Video files in data/videos, sorted by name."""
     exts = {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".wmv"}
