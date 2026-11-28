@@ -20,6 +20,16 @@ function state = initState(cfg, roi)
 %     bg.resetCount      number of completed recalibrations
 %     bg.lastReset       reason of the last recalibration ('', 'manual', 'auto')
 %     bg.lastAlpha       learning rate used in the last update
+%     occ.enabled        perspective.enabled the weights were built for
+%     occ.farWeight      perspective.far_weight the weights were built for
+%     occ.weights        H-by-W row weights (single), [] when disabled:
+%                        far_weight on the top row of the ROI bounding box,
+%                        falling linearly to 1 on its bottom row (SPEC 5)
+%     occ.weightSum      sum(weights(roi)), the weighted ROI area
+%     cls.t, cls.occ     (time s, occupancy %) samples in the smoothing window
+%     cls.label          current label, '' before the first one
+%     cls.candidate      label hysteresis alone would give this frame
+%     cls.lastChange     time (s) of the last label change, NaN before the first
 
 % SPEC 5.3 fixes this radius (strel('disk',3)); it is not in config.json.
 BG_UPDATE_DILATE_RADIUS = 3;
@@ -40,6 +50,35 @@ state.bg = struct( ...
     'resetCount', 0, ...
     'lastReset', '', ...
     'lastAlpha', NaN);
+
+state.occ.enabled = cfg.perspective.enabled;
+state.occ.farWeight = cfg.perspective.far_weight;
+if state.occ.enabled
+    state.occ.weights = perspectiveWeights(roi, state.occ.farWeight);
+    state.occ.weightSum = sum(double(state.occ.weights(roi)));
+else
+    state.occ.weights = [];
+    state.occ.weightSum = state.roiPixels;
+end
+
+state.cls = struct('t', zeros(0, 1), 'occ', zeros(0, 1), 'label', '', 'candidate', '', 'lastChange', NaN);
+end
+
+function w = perspectiveWeights(roi, farWeight)
+% Row weight far_weight at the top row of the ROI bounding box, 1 at the
+% bottom row, linear in between. Rows above/below the box are clamped
+% (they are outside the ROI and never counted). A one-row ROI gets 1.
+rows = find(any(roi, 2));
+top = rows(1);
+bottom = rows(end);
+r = (1:size(roi, 1))';
+if bottom > top
+    frac = min(max((r - top) / (bottom - top), 0), 1);   % 0 at top, 1 at bottom
+    colWeights = farWeight + (1 - farWeight) * frac;
+else
+    colWeights = ones(size(r));
+end
+w = repmat(single(colWeights), 1, size(roi, 2));
 end
 
 function se = diskOrEmpty(r)

@@ -100,6 +100,29 @@ and recorded here.
   `bbox`. `bbox` follows the `regionprops` convention `[x y width height]`, with x, y
   at the top-left pixel's outer edge.
 
+### Occupancy and classification
+
+- **Perspective weights are computed once in `initState`** (`state.occ.weights`):
+  `far_weight` on the top row of the ROI bounding box, falling linearly to 1 on its
+  bottom row, the same for every column. A one-row ROI gets weight 1. Like the
+  structuring elements, `state.occ` records the settings it was built for, and
+  `computeOccupancy` raises `traffic:occupancy:staleState` if the config differs.
+- **Time is seconds from one monotonic clock** (`tic`/`toc` in the main loop), not
+  MATLAB's `now`, which counts days. `classifyDensity` raises
+  `traffic:classify:timeWentBack` if `tNow` decreases.
+- **Smoothing window**: `occS` is the mean of the samples with
+  `t > tNow - smooth_window_s`. Before the window has filled, it is the mean of the
+  samples so far.
+- **Exact threshold values (first label)**: `occS <= low_max` is LOW,
+  `occS >= high_min` is HIGH, anything between is MEDIUM.
+- **Hysteresis may jump over MEDIUM**: LOW goes straight to HIGH when
+  `occS > high_min + hysteresis`, and HIGH straight to LOW when
+  `occS < low_max - hysteresis`. Otherwise a sudden jam would need two dwell
+  periods to show.
+- **Dwell starts at the first label**: the first label counts as a change, so the
+  next change can happen `min_dwell_s` after it. `state.cls.candidate` shows a change
+  that is waiting for the dwell time.
+
 ### Known limitations (to check on real footage)
 
 - **Touching vehicles merge.** Closing with radius 5 joins vehicles less than about
