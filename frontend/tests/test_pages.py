@@ -148,6 +148,17 @@ class MonitorPageTest(unittest.TestCase):
         self.assertEqual(exit_text(1), "1")
         self.assertEqual(exit_text(None), "unknown")
 
+    def test_leftover_active_status_is_not_shown_as_live(self):
+        # A status.json left by a run that was killed, seen by a fresh server.
+        status = {"run_id": "old", "state": "bootstrapping", "progress": 0.4,
+                  "timestamp": "2026-11-28T10:00:00", "message": ""}
+        io.STATUS_PATH.write_text(json.dumps(status), encoding="utf-8")
+        at = AppTest.from_file(MONITOR, default_timeout=30).run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertEqual(len(at.get("progress")), 0, "no live progress bar")
+        self.assertTrue(any("did not finish cleanly" in c.value for c in at.caption))
+        self.assertFalse(any("not responding" in w.value for w in at.warning))
+
     def test_error_state_is_shown(self):
         status = {"run_id": "r1", "state": "error", "message": "Video file not found: x.mp4",
                   "timestamp": "2026-11-28T10:00:00"}

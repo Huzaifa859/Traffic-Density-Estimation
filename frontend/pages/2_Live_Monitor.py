@@ -175,7 +175,11 @@ def live_view():
     status = io.read_json(io.STATUS_PATH)
     state = (status or {}).get("state")
 
+    active_states = ("starting", "bootstrapping", "running")
     died = pm.proc is not None and not now_running and state not in ("stopped", "ended", "error")
+    # status.json says a run is active but no backend is running and this server
+    # never started one (for example after a Streamlit restart): a stale file.
+    leftover = pm.proc is None and not now_running and state in active_states
     if pm.proc is not None and not now_running and pm.grabber_running():
         pm.stop_grabber()        # nothing reads the frames any more; would also block the next Start
 
@@ -184,9 +188,12 @@ def live_view():
         st.error(f"The backend exited unexpectedly (exit code {exit_text(pm.exit_code())}). "
                  "The last values are shown; press Start to run it again.")
         show_log(pm.stderr_tail())
+    elif leftover:
+        st.caption(f"The previous run did not finish cleanly (its status still says \"{state}\"). "
+                   "Its last outputs are shown; press Start for a new run.")
     elif now_running and state in (None, "starting"):
         st.info("Starting MATLAB... this takes 10 to 30 seconds.", icon=":material/hourglass_top:")
-    elif state == "bootstrapping":
+    elif now_running and state == "bootstrapping":
         st.progress(float(status.get("progress", 0)), text="Building the background model...")
     elif state == "error":
         st.error(f"Backend error: {status.get('message', '')}")
@@ -199,7 +206,7 @@ def live_view():
         age = age_seconds(status)
         if age is not None and age > STALE_AFTER_S:
             st.warning(f"Backend not responding (last update {age:.0f} s ago).")
-    if status and status.get("message") and state != "error":
+    if status and status.get("message") and state != "error" and not (died or leftover):
         st.warning(status["message"])
 
     if status is None and not now_running:
