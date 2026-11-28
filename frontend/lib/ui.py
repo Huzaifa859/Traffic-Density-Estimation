@@ -14,6 +14,16 @@ def get_manager() -> ProcessManager:
     return ProcessManager()
 
 
+def exit_text(code: int | None) -> str:
+    """Readable process exit code. Windows reports a killed process as
+    4294967295 (-1 read as unsigned)."""
+    if code is None:
+        return "unknown"
+    if code >= 2 ** 31:
+        code -= 2 ** 32
+    return f"{code}, it was killed or crashed" if code < 0 else str(code)
+
+
 def label_badge(label: str) -> None:
     """Large colored traffic label (LOW green, MEDIUM amber, HIGH red)."""
     color = LABEL_COLORS.get(label, "#757575")

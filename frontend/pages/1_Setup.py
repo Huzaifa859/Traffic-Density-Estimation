@@ -100,7 +100,7 @@ def saved_label(cfg: dict) -> str:
 st.subheader("1. Source")
 labels = list(SOURCES)
 initial_label = saved_label(saved)
-source_label = st.selectbox("Source type", labels, index=labels.index(initial_label))
+source_label = st.selectbox("Source type", labels, index=labels.index(initial_label), key="src_type")
 mode, gtype = SOURCES[source_label]
 same_kind = source_label == initial_label
 saved_path = str(saved["source"]["path"])
@@ -114,11 +114,11 @@ if gtype in (None, "file"):
     current = saved_path if same_kind else (videos[0] if videos else "")
     index = options.index(current) if current in options else len(options) - 1
     col_video, col_loop = st.columns([4, 1])
-    choice = col_video.selectbox("Video", options, index=index,
+    choice = col_video.selectbox("Video", options, index=index, key="src_video",
                                  help="Files in data/videos, or any other path.")
-    source_path = (col_video.text_input("Path to a video file", value=current if current not in videos else "")
+    source_path = (col_video.text_input("Path to a video file", value=current if current not in videos else "", key="src_path")
                    if choice == OTHER_PATH else choice)
-    loop = col_loop.toggle("Loop", value=bool(saved["source"]["loop"]) if same_kind else True,
+    loop = col_loop.toggle("Loop", value=bool(saved["source"]["loop"]) if same_kind else True, key="src_loop",
                            help="Start again at the end of the video.")
     if gtype == "file":
         st.caption("The grabber plays the file in real time like a camera (demo fallback, SPEC 8).")
@@ -128,12 +128,12 @@ if gtype in (None, "file"):
         source_problems.append(f"File not found: {resolve(source_path)}")
 elif gtype == "webcam":
     start_index = int(saved_path) if same_kind and saved_path.isdigit() else 0
-    source_path = str(int(st.number_input("Webcam index", 0, 9, start_index,
+    source_path = str(int(st.number_input("Webcam index", 0, 9, start_index, key="src_webcam",
                                           help="0 is usually the built-in camera.")))
     st.caption("For pipeline testing only, for example pointed at a screen playing traffic video.")
 else:
     placeholder, note = URL_HINTS[gtype]
-    source_path = st.text_input("Stream URL", value=saved_path if same_kind else "", placeholder=placeholder,
+    source_path = st.text_input("Stream URL", value=saved_path if same_kind else "", placeholder=placeholder, key="src_url",
                                 type="password" if gtype == "rtsp" else "default", help=note).strip()
     st.caption(note + " The URL is stored only in shared/config.json (not in logs or archives).")
     if source_path:
@@ -248,7 +248,16 @@ problems = source_problems + C.validate(new)
 unsaved = not C.same(new, saved)
 for msg in C.validate(new):
     st.error(msg)
-col_save, col_note = st.columns([1, 4])
+def discard():
+    """Back to the saved config: drop every widget's edited value and the ROI edits."""
+    for key in [k for k in st.session_state if str(k).startswith(("param_", "src_"))]:
+        del st.session_state[key]
+    st.session_state.roi_pts = roi_from_cfg(saved)
+
+
+col_save, col_discard, col_note = st.columns([1, 1.4, 3.6])
+col_discard.button("Discard changes", on_click=discard, disabled=not unsaved, width="stretch",
+                   help="Undo all unsaved edits on this page.")
 if col_save.button("Save", type="primary", disabled=bool(problems) or not unsaved, width="stretch"):
     C.save(new)
     pm = get_manager()

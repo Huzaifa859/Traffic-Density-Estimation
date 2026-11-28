@@ -1,0 +1,11 @@
+# Streamlit settings, read when the app is started from the repository root
+# (run.bat does this).
+
+[server]
+# Only this computer can open the app. It can start and stop MATLAB and shows
+# stream URLs, so it should not be reachable by others on the same Wi-Fi.
+# To view it from another device on purpose, change this to "0.0.0.0".
+address = "localhost"
+
+[browser]
+gatherUsageStats = false

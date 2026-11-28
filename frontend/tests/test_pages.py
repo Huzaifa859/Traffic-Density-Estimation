@@ -57,6 +57,18 @@ class SetupPageTest(unittest.TestCase):
         saved = json.loads(io.CONFIG_PATH.read_text(encoding="utf-8"))
         self.assertEqual(saved["density"]["low_max"], 12.0)
 
+    def test_discard_changes(self):
+        at = AppTest.from_file(SETUP, default_timeout=30).run()
+        at.slider(key="param_density_low_max").set_value(12.0).run()
+        [b for b in at.button if b.label == "Clear"][0].click().run()
+        discard = [b for b in at.button if b.label == "Discard changes"][0]
+        self.assertFalse(discard.disabled)
+        discard.click().run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertEqual(at.slider(key="param_density_low_max").value, 15.0)
+        self.assertEqual(len(at.session_state["roi_pts"]), 4, "ROI back to the saved one")
+        self.assertTrue([b for b in at.button if b.label == "Save"][0].disabled)
+
     def test_live_source_inputs(self):
         at = AppTest.from_file(SETUP, default_timeout=30).run()
         at.selectbox[0].set_value("Phone IP camera (IP Webcam app)").run()
@@ -116,6 +128,25 @@ class MonitorPageTest(unittest.TestCase):
         self.assertEqual(metrics["Frame"], "321")
         self.assertEqual(metrics["Blobs"], "4")
         self.assertTrue(any("MEDIUM" in m.value for m in at.markdown), "label badge")
+
+    def test_start_refuses_missing_video_without_launching_matlab(self):
+        cfg = C.defaults()
+        cfg["source"]["path"] = "data/videos/gone.mp4"
+        C.save(cfg)
+        try:
+            at = AppTest.from_file(MONITOR, default_timeout=30).run()
+            [b for b in at.button if b.label == "Start"][0].click().run()
+            self.assertFalse(at.exception, at.exception)
+            self.assertTrue(any("Video file not found" in e.value for e in at.error))
+            self.assertFalse([b for b in at.button if b.label == "Start"][0].disabled, "nothing started")
+        finally:
+            io.CONFIG_PATH.unlink(missing_ok=True)
+
+    def test_exit_code_text(self):
+        from lib.ui import exit_text
+        self.assertEqual(exit_text(4294967295), "-1, it was killed or crashed")
+        self.assertEqual(exit_text(1), "1")
+        self.assertEqual(exit_text(None), "unknown")
 
     def test_error_state_is_shown(self):
         status = {"run_id": "r1", "state": "error", "message": "Video file not found: x.mp4",

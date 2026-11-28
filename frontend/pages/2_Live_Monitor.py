@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 import altair as alt
 import pandas as pd
@@ -9,7 +10,8 @@ import streamlit as st
 
 from lib import config as C
 from lib import io
-from lib.ui import get_manager, label_badge
+from lib.process import grabber_type
+from lib.ui import exit_text, get_manager, label_badge
 
 REFRESH_S = 0.5            # SPEC 7.1: fragment refreshes every 0.5 s
 STALE_AFTER_S = 5          # SPEC 7.1: warn if status.timestamp is older than this
@@ -24,6 +26,25 @@ pm = get_manager()
 cfg, problems = C.load()
 
 
+def missing_video(c: dict) -> str | None:
+    """Path of the configured video file if it does not exist (file sources only)."""
+    path = str(c["source"]["path"]).strip()
+    if c["source"]["mode"] == "live":
+        try:
+            if grabber_type(path) != "file":
+                return None
+        except ValueError:
+            return path                      # neither a URL nor an existing file
+    p = Path(path) if Path(path).is_absolute() else io.ROOT / path
+    return None if p.is_file() else str(p)
+
+
+def show_log(tail: str) -> None:
+    if tail:
+        with st.expander("Details (last lines of the process output)"):
+            st.code(tail, language=None)
+
+
 def start():
     if not io.CONFIG_PATH.exists():
         st.session_state.monitor_error = "No config saved yet. Open Setup, choose a video and draw the road area."
@@ -31,6 +52,13 @@ def start():
     if problems:
         st.session_state.monitor_error = "Fix the config in Setup first: " + "; ".join(problems)
         return
+    missing = missing_video(cfg)
+    if missing:
+        # Say so now instead of after MATLAB's 10 to 30 s startup.
+        st.session_state.monitor_error = f"Video file not found: {missing}. Choose another one in Setup."
+        return
+    if pm.grabber_running():
+        pm.stop_grabber()        # left over from a run whose backend died
     run_cfg = dict(cfg)
     run_cfg["run"] = {"id": C.new_run_id()}
     archived = io.archive_outputs()
@@ -120,10 +148,9 @@ def ingest_panel():
     ing = io.read_json(io.INGEST_STATUS_PATH) or {}
     state = ing.get("state")
     if pm.grabber is not None and not pm.grabber_running() and state not in ("ended",):
-        st.error(f"The grabber stopped (exit code {pm.grabber_exit_code()}). {ing.get('message', '')}")
-        tail = pm.grabber_stderr_tail()
-        if tail:
-            st.code(tail, language=None)
+        st.error(f"The grabber stopped (exit code {exit_text(pm.grabber_exit_code())}). "
+                 f"{ing.get('message', '')}")
+        show_log(pm.grabber_stderr_tail())
     elif state == "connected":
         st.success(f"Ingest: connected, {ing.get('fps', 0):.1f} fps", icon=":material/videocam:")
     elif state == "reconnecting":
@@ -148,26 +175,27 @@ def live_view():
     status = io.read_json(io.STATUS_PATH)
     state = (status or {}).get("state")
 
-    # ---- state banner
-    if now_running and state in (None, "starting"):
+    died = pm.proc is not None and not now_running and state not in ("stopped", "ended", "error")
+    if pm.proc is not None and not now_running and pm.grabber_running():
+        pm.stop_grabber()        # nothing reads the frames any more; would also block the next Start
+
+    # ---- state banner (a dead process first: status.json may still say bootstrapping/running)
+    if died:
+        st.error(f"The backend exited unexpectedly (exit code {exit_text(pm.exit_code())}). "
+                 "The last values are shown; press Start to run it again.")
+        show_log(pm.stderr_tail())
+    elif now_running and state in (None, "starting"):
         st.info("Starting MATLAB... this takes 10 to 30 seconds.", icon=":material/hourglass_top:")
     elif state == "bootstrapping":
         st.progress(float(status.get("progress", 0)), text="Building the background model...")
     elif state == "error":
         st.error(f"Backend error: {status.get('message', '')}")
-        tail = pm.stderr_tail()
-        if tail:
-            st.code(tail, language=None)
-    elif pm.proc is not None and not now_running and state not in ("stopped", "ended", "error"):
-        st.error(f"The backend exited unexpectedly (exit code {pm.exit_code()}).")
-        tail = pm.stderr_tail()
-        if tail:
-            st.code(tail, language=None)
+        show_log(pm.stderr_tail())
     elif state == "ended":
         st.info("The video has ended (looping is off).")
     elif state == "stopped" and not now_running:
         st.caption("Backend stopped. Last values are shown.")
-    if state == "running":
+    if state == "running" and now_running:          # a dead process is reported above instead
         age = age_seconds(status)
         if age is not None and age > STALE_AFTER_S:
             st.warning(f"Backend not responding (last update {age:.0f} s ago).")
@@ -191,6 +219,14 @@ def live_view():
                     col.caption(f"{caption}: waiting for the first frame")
     with right:
         s = status or {}
+        if state == "running":
+            st.session_state.last_running_status = s
+        elif state in ("bootstrapping", "starting") or died:
+            # A recalibration or re-bootstrap writes a status without values;
+            # keep showing this run's last values instead of zeros.
+            last = st.session_state.get("last_running_status") or {}
+            if last.get("run_id") == s.get("run_id"):
+                s = last
         label_badge(s.get("label", ""))
         m1, m2 = st.columns(2)
         m1.metric("Occupancy", f"{s.get('occupancy_raw', 0):.1f}%")

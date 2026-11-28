@@ -20,6 +20,10 @@ Double-click `run.bat`, or from the repository root:
 MATLAB is found through `frontend/settings.toml` (`matlab_exe`), then `matlab` on
 PATH, then `C:\Program Files\MATLAB\R*\bin\matlab.exe`.
 
+The app only accepts connections from this computer (`.streamlit/config.toml`,
+`server.address = "localhost"`), because it can start and stop MATLAB and shows
+stream URLs. Change it to `"0.0.0.0"` only if you want to open it from another device.
+
 Frontend tests (Python standard library `unittest` and Streamlit's `AppTest`; they use
 a temporary folder, never the real `shared/`):
 
@@ -329,6 +333,26 @@ Start, bootstrap, live panels at about 7 fps (grabber limit 10 fps), clean Stop.
 "reconnecting" within 1 s and the backend's "No new frames..." message from 2 s;
 camera restarted -> connected and processing again 2 s later; clean Stop; the URL
 appeared in no log or status file. Not yet tested with a real phone.
+
+### End-to-end check before M6
+
+The whole app was exercised in the browser (Setup validation, Start/Stop in file and
+live mode, Recalibrate, threshold and source changes while running, MATLAB killed
+mid-run, a missing video, `run.bat`). Fixes from that pass:
+
+- If MATLAB died while bootstrapping, the page kept showing "Building the background
+  model"; a dead process is now reported first. Its exit code is shown readably
+  (Windows reports a killed process as 4294967295).
+- A grabber left running after MATLAB died blocked the next Start ("already
+  running"); it is now stopped automatically, and Start clears any leftover one.
+- "Backend not responding" no longer appears next to "exited unexpectedly".
+- During a recalibration or re-bootstrap the metrics keep this run's last values
+  instead of dropping to zero.
+- Start checks that the video file exists before launching MATLAB (instant message
+  instead of an error after 10 to 30 s).
+- MATLAB / grabber output is shown in a collapsible "Details" box under the error.
+- Setup has a **Discard changes** button.
+- The app listens on localhost only (it was reachable from the local network).
 
 ### Performance (clip1.mp4, 1280x720 at 30 fps, 640 px processing, frame_step 2)
 
