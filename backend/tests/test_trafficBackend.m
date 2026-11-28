@@ -1,0 +1,155 @@
+function tests = test_trafficBackend
+%TEST_TRAFFICBACKEND Integration tests: trafficBackend and evaluateOffline on a synthetic video.
+%   Video: 160x120, 10 fps, 80 frames, a textured road with a bright car
+%   moving across. With bootstrap_frames 5 and interval 0.5 s the backend
+%   reads 1 start frame + 21 bootstrap frames, leaving 58 to process.
+%
+%   Run from the repository root:
+%     matlab -batch "addpath('backend'); assertSuccess(runtests('backend/tests/test_trafficBackend.m'))"
+tests = functiontests(localfunctions);
+end
+
+function setupOnce(tc)
+addpath(fileparts(fileparts(mfilename('fullpath'))));
+tc.TestData.tmp = tempname;
+mkdir(tc.TestData.tmp);
+tc.TestData.video = fullfile(tc.TestData.tmp, 'synthetic.avi');
+[X, Y] = meshgrid(1:160, 1:120);
+road = uint8(90 + 30 * X / 160 + 8 * mod(Y, 5) / 5);
+road = cat(3, road, road, road);
+vw = VideoWriter(tc.TestData.video, 'Uncompressed AVI');
+vw.FrameRate = 10;
+open(vw);
+for k = 1:80
+    f = road;
+    c = mod(4 * k, 120) + 10;
+    f(60:79, c:c + 29, :) = 240;
+    writeVideo(vw, f);
+end
+close(vw);
+end
+
+function teardownOnce(tc)
+if isfolder(tc.TestData.tmp)
+    rmdir(tc.TestData.tmp, 's');
+end
+end
+
+function setup(tc)
+tc.TestData.dir = tempname(tc.TestData.tmp);
+mkdir(tc.TestData.dir);
+end
+
+% ---------------------------------------------------------------- helpers
+function p = writeCfg(tc, extra)
+s = struct( ...
+    'source', struct('mode', 'file', 'path', tc.TestData.video, 'loop', false), ...
+    'roi', struct('x', [0 1 1 0], 'y', [0.3 0.3 1 1]), ...
+    'proc', struct('width', 160, 'frame_step', 1), ...
+    'background', struct('bootstrap_frames', 5, 'bootstrap_interval_s', 0.5), ...
+    'output', struct('history_every_s', 0.001), ...
+    'run', struct('id', 'itest'));
+if nargin > 1
+    names = fieldnames(extra);
+    for i = 1:numel(names)
+        s.(names{i}) = extra.(names{i});
+    end
+end
+p = fullfile(tc.TestData.dir, 'config.json');
+fid = fopen(p, 'w'); fwrite(fid, jsonencode(s)); fclose(fid);
+end
+
+function s = readStatus(tc)
+s = jsondecode(fileread(fullfile(tc.TestData.dir, 'status.json')));
+end
+
+function writeCommand(tc, word)
+fid = fopen(fullfile(tc.TestData.dir, 'command.txt'), 'w'); fwrite(fid, word); fclose(fid);
+end
+
+% ============================================================== runs
+function testRunsToEndAndWritesEverything(tc)
+trafficBackend(writeCfg(tc));
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'ended');
+tc.verifyEqual(s.run_id, 'itest');
+tc.verifyEqual(s.frame_idx, 58);
+for name = {'annotated.jpg', 'mask.jpg', 'background.jpg', 'processed.jpg'}
+    img = imread(fullfile(tc.TestData.dir, name{1}));
+    tc.verifyEqual([size(img, 1) size(img, 2)], [120 160], name{1});
+end
+h = readtable(fullfile(tc.TestData.dir, 'history.csv'), 'TextType', 'string');
+tc.verifyEqual(h.Properties.VariableNames, ...
+    {'timestamp', 'frame_idx', 'occupancy_raw', 'occupancy_smooth', 'label', 'blob_count', 'fps'});
+tc.verifyGreaterThan(height(h), 1);
+tc.verifyTrue(all(ismember(h.label, ["LOW", "MEDIUM", "HIGH"])));
+tc.verifyGreaterThan(max(h.occupancy_raw), 0, 'the moving car is detected');
+tc.verifyTrue(all(diff(h.frame_idx) > 0));
+d = dir(fullfile(tc.TestData.dir, '*.tmp'));
+tc.verifyEmpty(d, 'no temp files left behind');
+end
+
+function testCarIsDetectedWhereItIs(tc)
+% Last processed frame is video frame 80: car at rows 60:79,
+% columns mod(320,120)+10 = 90 .. 119.
+trafficBackend(writeCfg(tc));
+m = imread(fullfile(tc.TestData.dir, 'mask.jpg')) > 127;
+car = false(120, 160); car(60:79, 90:119) = true;
+tc.verifyGreaterThan(nnz(m & car) / nnz(car), 0.95, 'car pixels found');
+tc.verifyLessThan(nnz(m & ~car), 0.05 * nnz(car), 'little else marked');
+end
+
+function testStopCommandExitsCleanly(tc)
+writeCommand(tc, 'stop');
+cfgPath = writeCfg(tc, struct('source', struct('mode', 'file', 'path', tc.TestData.video, 'loop', true)));
+trafficBackend(cfgPath);   % looping source: only the stop command ends it
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'stopped');
+tc.verifyFalse(isfile(fullfile(tc.TestData.dir, 'command.txt')), 'command file is deleted');
+end
+
+function testRecalibrateCommandIsHandled(tc)
+writeCommand(tc, 'recalibrate');
+trafficBackend(writeCfg(tc));
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'ended');
+tc.verifyEqual(s.frame_idx, 58 - 21, 'the rebuild consumed another 21 frames');
+tc.verifyFalse(isfile(fullfile(tc.TestData.dir, 'command.txt')));
+end
+
+function testUnknownCommandIsIgnored(tc)
+writeCommand(tc, 'dance');
+tc.verifyWarning(@() trafficBackend(writeCfg(tc)), 'traffic:command:unknown');
+tc.verifyEqual(readStatus(tc).state, 'ended');
+end
+
+% ============================================================ errors
+function testBadConfigGivesErrorState(tc)
+p = writeCfg(tc, struct('density', struct('low_max', 50, 'high_min', 30)));
+tc.verifyError(@() trafficBackend(p), 'traffic:config:badValue');
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'error');
+tc.verifySubstring(s.message, 'density.low_max');
+end
+
+function testMissingVideoGivesErrorState(tc)
+p = writeCfg(tc, struct('source', struct('mode', 'file', 'path', 'C:\nowhere\none.mp4', 'loop', false)));
+tc.verifyError(@() trafficBackend(p), 'traffic:source:notFound');
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'error');
+tc.verifyEqual(s.run_id, 'itest');
+tc.verifySubstring(s.message, 'not found');
+end
+
+% ===================================================== evaluateOffline
+function testEvaluateOfflineOneRowPerSecond(tc)
+out = fullfile(tc.TestData.dir, 'eval.csv');
+evaluateOffline(tc.TestData.video, writeCfg(tc), out);
+t = readtable(out, 'TextType', 'string');
+tc.verifyEqual(t.Properties.VariableNames, {'t_s', 'occupancy_smooth', 'label'});
+tc.verifyEqual(t.t_s', 0:7, '8 s of video, rewound to 0 after bootstrap');
+tc.verifyTrue(all(ismember(t.label, ["LOW", "MEDIUM", "HIGH"])));
+tc.verifyGreaterThan(min(t.occupancy_smooth), 0);
+tc.verifyFalse(isfile(fullfile(tc.TestData.dir, 'status.json')), 'no status written');
+tc.verifyFalse(isfile(fullfile(tc.TestData.dir, 'annotated.jpg')), 'no images written');
+end

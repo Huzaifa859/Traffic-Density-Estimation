@@ -4,9 +4,31 @@ MATLAB (Image Processing Toolbox) backend, Python + Streamlit frontend. The full
 specification is [docs/SPEC.md](docs/SPEC.md). Setup and demo instructions are
 written in milestone M8.
 
-## Running the backend tests
+## Running the backend
 
-From the repository root:
+All commands run from the repository root. Put a clip at `data/videos/clip1.mp4`
+and a config at `shared/config.json` (any field left out takes the SPEC 4.1 default).
+
+Run the backend (writes status.json, the four JPEGs and history.csv to `shared/`):
+
+```
+matlab -batch "addpath('backend'); trafficBackend('shared/config.json')"
+```
+
+Stop it by writing the word `stop` to `shared/command.txt` (`recalibrate` rebuilds the
+background). Measure end-to-end FPS over a whole clip (runs in a temp folder):
+
+```
+matlab -batch "addpath('backend'); benchmarkFps('data/videos/clip1.mp4', 'shared/config.json')"
+```
+
+Batch evaluation output (one row per second of video):
+
+```
+matlab -batch "addpath('backend'); evaluateOffline('data/videos/clip1.mp4', 'shared/config.json', 'eval.csv')"
+```
+
+Unit and integration tests:
 
 ```
 matlab -batch "addpath('backend'); assertSuccess(runtests('backend/tests'))"
@@ -123,7 +145,66 @@ and recorded here.
   next change can happen `min_dwell_s` after it. `state.cls.candidate` shows a change
   that is waiting for the dwell time.
 
+### Main loop and outputs
+
+- **Output folder** is the folder that contains the config file (`shared/` in normal
+  use), so tests and `benchmarkFps` can run in a temp folder without touching
+  `shared/`.
+- **`processFrame.m`** holds the per-frame pipeline (preprocess through
+  updateBackground) so `trafficBackend` and `evaluateOffline` run identical code.
+- **`writeOutputs(sharedDir, r, bg, roi, info, state, cfg)`**: the SPEC leaves the
+  arguments open (`writeOutputs(...)`); the per-frame results are passed as one struct.
+- **Images are written at the processed size** (640 px wide by default), so the mask
+  lines up with the frame. `annotated.jpg` is therefore the resized frame, not the
+  native-resolution one.
+- **`frame_idx`** counts processed frames in this run, not source frame numbers.
+- **`fps`** is processed frames per second over the last 2 s (display only).
+- **history.csv**: the first row of a run replaces any older file. Archiving previous
+  runs is the UI's job (M6), so running the backend twice by hand overwrites the first
+  run's history.
+- **Commands in M1**: `stop` and `recalibrate` are handled. Unknown words are ignored
+  with a warning. Config hot reload is milestone M3.
+- **After any recalibration** (manual or automatic) the label restarts from the plain
+  thresholds, as for the first label after bootstrap.
+- **Error and exit states**: any error writes `state=error` with the message and is
+  rethrown, so `matlab -batch` exits with a non-zero code. If MATLAB exits while the
+  state still says starting/bootstrapping/running (for example Ctrl+C), an
+  `onCleanup` handler writes `state=stopped`.
+- **`evaluateOffline`** uses video time (frame timestamps) instead of the wall clock,
+  so smoothing and dwell behave as at real-time speed. After bootstrapping it rewinds
+  to t = 0 so its rows line up with ground truth labelled from the start of the clip.
+
+### Performance (clip1.mp4, 1280x720 at 30 fps, 640 px processing, frame_step 2)
+
+Measured end to end (decode, processing, writing all outputs) on the development
+laptop: **mean 7.9 fps, median 6.5, minimum 5.4** over a 150 s run (no second below
+the 5 fps target). Per-frame costs: decode 8 ms, preprocess ~32 ms (adapthisteq
+19 ms, imresize 12 ms), foreground and shadows ~8 ms, cleanMask 9 ms, filterBlobs
+5 ms, writing four JPEGs and status.json ~50 ms. Three optimizations that do not
+change any result were applied after profiling:
+
+- `medfilt2` with symmetric padding is ~5 ms; padding with `padarray` first and using
+  `medfilt2`'s default padding gives an identical result in ~1 ms.
+- Shadow suppression converts only foreground pixels to HSV, not two full frames.
+- `atomicMove` uses `java.nio.file.Files.move` (REPLACE_EXISTING, ATOMIC_MOVE) from
+  MATLAB's bundled Java runtime, ~2.5 ms per file against ~6 ms for `movefile`. It
+  falls back to `movefile` when MATLAB runs without Java.
+
+If more speed is needed, the biggest remaining costs are the JPEG writes (the UI only
+refreshes every 0.5 s, so images could be written less often than every frame; this
+would need a new config field) and `adapthisteq` (SPEC 5.4 allows falling back to
+`imadjust_fixed`).
+
 ### Known limitations (to check on real footage)
+
+- **Camera sway makes thin static objects look like foreground, and the error locks
+  in.** On `clip1.mp4` the camera moves slightly, so the light pole in the middle of
+  the road and the edge of the left barrier appear in the background at two offsets
+  and are marked as foreground. Because the background is only updated away from
+  foreground pixels (SPEC 5.3), those pixels are never corrected; only the automatic
+  reset (80% of the ROI) would clear them. Workaround: draw the ROI on one carriageway
+  so it excludes the pole. A real fix needs a SPEC change (for example a very slow
+  update of foreground pixels too).
 
 - **Touching vehicles merge.** Closing with radius 5 joins vehicles less than about
   10 px apart into one blob, so `blob_count` undercounts in dense traffic. Occupancy

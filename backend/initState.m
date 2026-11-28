@@ -30,6 +30,9 @@ function state = initState(cfg, roi)
 %     cls.label          current label, '' before the first one
 %     cls.candidate      label hysteresis alone would give this frame
 %     cls.lastChange     time (s) of the last label change, NaN before the first
+%     out.historyStarted true once history.csv has been created for this run
+%     out.lastHistoryT   time (s) of the last history.csv row
+%     out.roiEdge        boundarymask(roi), the yellow outline in annotated.jpg
 
 % SPEC 5.3 fixes this radius (strel('disk',3)); it is not in config.json.
 BG_UPDATE_DILATE_RADIUS = 3;
@@ -62,6 +65,8 @@ else
 end
 
 state.cls = struct('t', zeros(0, 1), 'occ', zeros(0, 1), 'label', '', 'candidate', '', 'lastChange', NaN);
+
+state.out = struct('historyStarted', false, 'lastHistoryT', -Inf, 'roiEdge', boundarymask(roi));
 end
 
 function w = perspectiveWeights(roi, farWeight)

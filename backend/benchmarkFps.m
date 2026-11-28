@@ -1,0 +1,49 @@
+function benchmarkFps(videoPath, cfgPath)
+%BENCHMARKFPS Run trafficBackend over a video once and print the average FPS.
+%   benchmarkFps() uses data/videos/clip1.mp4 and the default config.
+%   benchmarkFps(videoPath) uses another video.
+%   benchmarkFps(videoPath, cfgPath) takes the other settings (ROI,
+%   thresholds) from cfgPath.
+%
+%   The run happens in a temporary folder with source.loop = false, so it
+%   ends by itself and does not touch shared/. FPS is end-to-end: reading,
+%   processing and writing all outputs, as in normal operation.
+%
+%   From the repository root:
+%     matlab -batch "addpath('backend'); benchmarkFps"
+
+repoRoot = fileparts(fileparts(mfilename('fullpath')));
+if nargin < 1 || isempty(videoPath)
+    videoPath = fullfile(repoRoot, 'data', 'videos', 'clip1.mp4');
+end
+
+work = tempname;
+mkdir(work);
+cleaner = onCleanup(@() rmdir(work, 's'));
+
+if nargin >= 2
+    s = jsondecode(fileread(cfgPath));
+else
+    s = struct();
+end
+s.source = struct('mode', 'file', 'path', char(videoPath), 'loop', false);
+s.run = struct('id', 'benchmark');
+cfgFile = fullfile(work, 'config.json');
+fid = fopen(cfgFile, 'w'); fwrite(fid, jsonencode(s), 'char'); fclose(fid);
+
+t = tic;
+trafficBackend(cfgFile);
+total = toc(t);
+
+status = jsondecode(fileread(fullfile(work, 'status.json')));
+h = readtable(fullfile(work, 'history.csv'), 'TextType', 'string');
+fprintf('Video:              %s\n', char(videoPath));
+fprintf('Final state:        %s\n', status.state);
+fprintf('Frames processed:   %d\n', status.frame_idx);
+fprintf('Wall time:          %.1f s (including MATLAB-side startup and bootstrap)\n', total);
+f = h.fps(h.fps > 0);
+fprintf('Average FPS:        %.1f (mean of history.csv, one sample per second)\n', mean(f));
+fprintf('Median FPS:         %.1f\n', median(f));
+fprintf('Minimum FPS:        %.1f\n', min(f));
+fprintf('Seconds below 5 FPS: %d of %d\n', nnz(f < 5), numel(f));
+end

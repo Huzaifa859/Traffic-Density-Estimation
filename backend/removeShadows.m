@@ -23,16 +23,23 @@ if ~cfg.foreground.shadow_suppression || ~any(fg(:))
     return
 end
 
-hsvF = rgb2hsv(single(rgb) / 255);
-hsvB = rgb2hsv(bg.rgb / 255);
+% Only foreground pixels can be shadows, so convert just those to HSV
+% (n-by-3 lists) instead of both full frames.
+idx = find(fg);
+n = numel(fg);
+pf = double(rgb([idx, idx + n, idx + 2 * n])) / 255;
+pb = double(bg.rgb([idx, idx + n, idx + 2 * n])) / 255;
+hsvF = rgb2hsv(pf);
+hsvB = rgb2hsv(pb);
 
-dH = abs(hsvF(:, :, 1) - hsvB(:, :, 1));
+dH = abs(hsvF(:, 1) - hsvB(:, 1));
 dH = min(dH, 1 - dH);
-dS = abs(hsvF(:, :, 2) - hsvB(:, :, 2));
-ratio = hsvF(:, :, 3) ./ max(hsvB(:, :, 3), eps('single'));
+dS = abs(hsvF(:, 2) - hsvB(:, 2));
+ratio = hsvF(:, 3) ./ max(hsvB(:, 3), eps);
 
 tol = cfg.foreground.shadow_hs_tol;
-shadow = fg & dH < tol & dS < tol ...
+isShadow = dH < tol & dS < tol ...
     & ratio >= cfg.foreground.shadow_v_lo & ratio <= cfg.foreground.shadow_v_hi;
+shadow(idx(isShadow)) = true;
 fg = fg & ~shadow;
 end
