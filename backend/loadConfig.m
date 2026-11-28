@@ -1,0 +1,283 @@
+function cfg = loadConfig(path)
+%LOADCONFIG Read config.json, merge it with the SPEC 4.1 defaults and validate it.
+%   cfg = loadConfig(path) returns the merged configuration struct. Fields
+%   missing from the file take the defaults from docs/SPEC.md section 4.1.
+%   Unknown fields, wrong types and out-of-range values raise an error with
+%   an identifier under traffic:config:* and a message naming the field.
+%
+%   ROI vertex lists are always returned as column vectors (jsondecode
+%   already returns columns; (:) also normalizes structs built in code).
+
+if nargin < 1 || ~(ischar(path) || (isstring(path) && isscalar(path)))
+    error('traffic:config:badPath', ...
+        'loadConfig expects the path of config.json as a character vector or string.');
+end
+path = char(path);
+if ~isfile(path)
+    error('traffic:config:notFound', 'Config file not found: %s', path);
+end
+try
+    txt = fileread(path);
+catch e
+    error('traffic:config:readFailed', 'Could not read config file %s: %s', path, e.message);
+end
+if isempty(strtrim(txt))
+    error('traffic:config:empty', 'Config file %s is empty.', path);
+end
+try
+    user = jsondecode(txt);
+catch e
+    error('traffic:config:badJson', 'Config file %s is not valid JSON: %s', path, e.message);
+end
+if ~isstruct(user) || ~isscalar(user)
+    error('traffic:config:badJson', ...
+        'Config file %s must contain a single JSON object at the top level.', path);
+end
+
+cfg = mergeStruct(defaultConfig(), user, '');
+cfg = validateConfig(cfg);
+end
+
+% -------------------------------------------------------------------------
+function d = defaultConfig()
+% Defaults exactly as listed in docs/SPEC.md section 4.1.
+d.source     = struct('mode', 'file', 'path', 'data/videos/clip1.mp4', 'loop', true);
+d.roi        = struct('x', [0.10; 0.90; 0.80; 0.20], 'y', [0.50; 0.50; 0.95; 0.95]);
+d.proc       = struct('width', 640, 'frame_step', 2);
+d.preprocess = struct('median_k', 3, 'contrast', 'adapthisteq', 'blur_sigma', 0);
+d.background = struct('bootstrap_frames', 50, 'bootstrap_interval_s', 0.5, ...
+    'alpha', 0.01, 'alpha_slow', 0.002, 'slow_above_occ', 40, ...
+    'reset_roi_frac', 0.8, 'reset_after_s', 2);
+d.foreground = struct('thresh_floor', 25, 'use_otsu', true, ...
+    'shadow_suppression', true, 'shadow_v_lo', 0.4, 'shadow_v_hi', 0.95, ...
+    'shadow_hs_tol', 0.1);
+d.morphology = struct('open_radius', 2, 'close_radius', 5, 'fill_holes', true);
+d.blobs      = struct('min_area_frac', 0.002, 'connectivity', 8);
+d.density    = struct('low_max', 15, 'high_min', 30, 'hysteresis', 3, ...
+    'min_dwell_s', 3, 'smooth_window_s', 5);
+d.perspective = struct('enabled', false, 'far_weight', 3.0);
+d.output     = struct('jpeg_quality', 85, 'history_every_s', 1);
+d.run        = struct('id', '20261128_143000');
+end
+
+% -------------------------------------------------------------------------
+function out = mergeStruct(def, user, prefix)
+% Recursively overlay user values on the defaults. Unknown keys are errors
+% because they are almost always typos that would otherwise be ignored.
+out = def;
+names = fieldnames(user);
+for i = 1:numel(names)
+    n = names{i};
+    full = joinName(prefix, n);
+    if ~isfield(def, n)
+        error('traffic:config:unknownField', ...
+            'Invalid config: unknown field "%s". Check the spelling against docs/SPEC.md section 4.1.', full);
+    end
+    if isstruct(def.(n))
+        if ~isstruct(user.(n)) || ~isscalar(user.(n))
+            error('traffic:config:badType', ...
+                'Invalid config: "%s" must be a JSON object, got %s.', full, describe(user.(n)));
+        end
+        out.(n) = mergeStruct(def.(n), user.(n), full);
+    else
+        out.(n) = user.(n);
+    end
+end
+end
+
+% -------------------------------------------------------------------------
+function cfg = validateConfig(cfg)
+% source
+mode = strField(cfg, 'source.mode', {'file', 'live'});
+cfg.source.mode = mode;
+cfg.source.path = strField(cfg, 'source.path', {});
+if strcmp(mode, 'file') && isempty(strtrim(cfg.source.path))
+    cfgError('badValue', 'source.path', 'must name a video file when source.mode is "file"');
+end
+boolField(cfg, 'source.loop');
+
+% roi
+cfg.roi.x = roiVector(cfg, 'roi.x');
+cfg.roi.y = roiVector(cfg, 'roi.y');
+if numel(cfg.roi.x) ~= numel(cfg.roi.y)
+    cfgError('badValue', 'roi', 'x and y must have the same number of vertices (x has %d, y has %d)', ...
+        numel(cfg.roi.x), numel(cfg.roi.y));
+end
+if numel(cfg.roi.x) < 3
+    cfgError('badValue', 'roi', 'needs at least 3 vertices, got %d', numel(cfg.roi.x));
+end
+% Numerical tolerance, not a tunable: collinear float vertices give ~1e-17.
+if polyarea(cfg.roi.x, cfg.roi.y) <= sqrt(eps)
+    cfgError('badValue', 'roi', 'polygon has zero area (vertices are repeated or collinear)');
+end
+
+% proc
+numField(cfg, 'proc.width', 'integer', true, 'min', 32);
+numField(cfg, 'proc.frame_step', 'integer', true, 'min', 1);
+
+% preprocess
+k = numField(cfg, 'preprocess.median_k', 'integer', true, 'min', 1);
+if mod(k, 2) ~= 1
+    cfgError('badValue', 'preprocess.median_k', 'must be an odd integer (1 disables the filter), got %g', k);
+end
+cfg.preprocess.contrast = strField(cfg, 'preprocess.contrast', ...
+    {'none', 'imadjust_fixed', 'adapthisteq', 'histeq'});
+numField(cfg, 'preprocess.blur_sigma', 'min', 0);
+
+% background
+numField(cfg, 'background.bootstrap_frames', 'integer', true, 'min', 1);
+numField(cfg, 'background.bootstrap_interval_s', 'min', 0);
+a = numField(cfg, 'background.alpha', 'min', 0, 'minOpen', true, 'max', 1);
+as = numField(cfg, 'background.alpha_slow', 'min', 0, 'max', 1);
+if as > a
+    cfgError('badValue', 'background.alpha_slow', ...
+        'must not be larger than background.alpha (%g), got %g', a, as);
+end
+numField(cfg, 'background.slow_above_occ', 'min', 0, 'max', 100);
+numField(cfg, 'background.reset_roi_frac', 'min', 0, 'minOpen', true, 'max', 1);
+numField(cfg, 'background.reset_after_s', 'min', 0);
+
+% foreground
+numField(cfg, 'foreground.thresh_floor', 'min', 0, 'max', 255);
+boolField(cfg, 'foreground.use_otsu');
+boolField(cfg, 'foreground.shadow_suppression');
+lo = numField(cfg, 'foreground.shadow_v_lo', 'min', 0, 'max', 1);
+hi = numField(cfg, 'foreground.shadow_v_hi', 'min', 0, 'max', 1);
+if lo >= hi
+    cfgError('badValue', 'foreground.shadow_v_lo', ...
+        'must be smaller than foreground.shadow_v_hi (%g), got %g', hi, lo);
+end
+numField(cfg, 'foreground.shadow_hs_tol', 'min', 0, 'max', 1);
+
+% morphology
+numField(cfg, 'morphology.open_radius', 'integer', true, 'min', 0);
+numField(cfg, 'morphology.close_radius', 'integer', true, 'min', 0);
+boolField(cfg, 'morphology.fill_holes');
+
+% blobs
+numField(cfg, 'blobs.min_area_frac', 'min', 0, 'max', 1, 'maxOpen', true);
+c = numField(cfg, 'blobs.connectivity', 'integer', true);
+if ~ismember(c, [4 8])
+    cfgError('badValue', 'blobs.connectivity', 'must be 4 or 8, got %g', c);
+end
+
+% density
+lm = numField(cfg, 'density.low_max', 'min', 0, 'max', 100);
+hm = numField(cfg, 'density.high_min', 'min', 0, 'max', 100);
+if lm >= hm
+    cfgError('badValue', 'density.low_max', ...
+        'must be smaller than density.high_min (%g), got %g', hm, lm);
+end
+numField(cfg, 'density.hysteresis', 'min', 0);
+numField(cfg, 'density.min_dwell_s', 'min', 0);
+numField(cfg, 'density.smooth_window_s', 'min', 0, 'minOpen', true);
+
+% perspective
+boolField(cfg, 'perspective.enabled');
+numField(cfg, 'perspective.far_weight', 'min', 1);
+
+% output
+numField(cfg, 'output.jpeg_quality', 'integer', true, 'min', 0, 'max', 100);
+numField(cfg, 'output.history_every_s', 'min', 0, 'minOpen', true);
+
+% run
+id = strField(cfg, 'run.id', {});
+if isempty(regexp(id, '^[A-Za-z0-9_-]+$', 'once'))
+    cfgError('badValue', 'run.id', ...
+        'must be non-empty and use only letters, digits, "_" and "-" (it names a folder), got "%s"', id);
+end
+cfg.run.id = id;
+end
+
+% -------------------------------------------------------------------------
+function v = numField(cfg, name, varargin)
+opts = struct('integer', false, 'min', -Inf, 'max', Inf, 'minOpen', false, 'maxOpen', false);
+for k = 1:2:numel(varargin)
+    opts.(varargin{k}) = varargin{k + 1};
+end
+v = fieldValue(cfg, name);
+if ~isnumeric(v) || ~isscalar(v) || ~isreal(v) || ~isfinite(v)
+    cfgError('badType', name, 'must be a finite number, got %s', describe(v));
+end
+v = double(v);
+if opts.integer && v ~= round(v)
+    cfgError('badValue', name, 'must be an integer, got %g', v);
+end
+tooLow  = v < opts.min || (opts.minOpen && v == opts.min);
+tooHigh = v > opts.max || (opts.maxOpen && v == opts.max);
+if tooLow || tooHigh
+    lb = '['; if opts.minOpen, lb = '('; end
+    rb = ']'; if opts.maxOpen, rb = ')'; end
+    cfgError('outOfRange', name, 'must be in %s%g, %g%s, got %g', lb, opts.min, opts.max, rb, v);
+end
+end
+
+function v = boolField(cfg, name)
+v = fieldValue(cfg, name);
+if ~islogical(v) || ~isscalar(v)
+    cfgError('badType', name, 'must be true or false, got %s', describe(v));
+end
+end
+
+function v = strField(cfg, name, allowed)
+v = fieldValue(cfg, name);
+if isstring(v) && isscalar(v)
+    v = char(v);
+end
+if ~ischar(v) || (~isempty(v) && ~isrow(v))
+    cfgError('badType', name, 'must be a string, got %s', describe(v));
+end
+if ~isempty(allowed) && ~any(strcmp(v, allowed))
+    cfgError('badValue', name, 'must be one of %s, got "%s"', strjoin(strcat('"', allowed, '"'), ', '), v);
+end
+end
+
+function v = roiVector(cfg, name)
+v = fieldValue(cfg, name);
+if ~isnumeric(v) || ~isreal(v) || isempty(v) || ~isvector(v)
+    cfgError('badType', name, 'must be a list of numbers, got %s', describe(v));
+end
+v = double(v(:));
+if any(~isfinite(v)) || any(v < 0) || any(v > 1)
+    cfgError('outOfRange', name, ...
+        'values are fractions of the image size and must be in [0, 1], got %s', mat2str(v', 4));
+end
+end
+
+function v = fieldValue(cfg, name)
+parts = strsplit(name, '.');
+v = cfg;
+for i = 1:numel(parts)
+    v = v.(parts{i});
+end
+end
+
+function cfgError(id, name, fmt, varargin)
+error(['traffic:config:' id], ['Invalid config: "%s" ' fmt '.'], name, varargin{:});
+end
+
+function s = joinName(prefix, n)
+if isempty(prefix)
+    s = n;
+else
+    s = [prefix '.' n];
+end
+end
+
+function s = describe(v)
+if ischar(v)
+    s = sprintf('"%s"', v);
+elseif isnumeric(v) || islogical(v)
+    if isempty(v)
+        s = 'an empty list';
+    else
+        s = mat2str(v', 4);
+    end
+elseif isstruct(v)
+    s = 'an object';
+elseif iscell(v)
+    s = 'a mixed list';
+else
+    s = class(v);
+end
+end
