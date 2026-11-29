@@ -91,6 +91,15 @@ class IoTest(unittest.TestCase):
         self.assertEqual(io.list_videos(self.shared / "missing"), [])
 
 
+    def test_playback_commands(self):
+        for word in ("pause", "resume", "overlay on", "overlay off", "seek 12.50", "seek 0"):
+            io.write_command(word)
+            self.assertEqual(io.COMMAND_PATH.read_text(encoding="utf-8"), word)
+        for bad in ("seek", "seek -3", "seek soon", "overlay", "jump 10"):
+            with self.assertRaises(ValueError, msg=bad):
+                io.write_command(bad)
+        io.COMMAND_PATH.unlink()
+
     def test_list_ablations(self):
         run = io.RUNS / "ablation_clip_20261129_120000"
         (run / "full").mkdir(parents=True)

@@ -143,6 +143,56 @@ class MonitorPageTest(unittest.TestCase):
         self.assertEqual(metrics["Blobs"], "4")
         self.assertTrue(any("MEDIUM" in m.value for m in at.markdown), "label badge")
 
+    def paused_run(self, overlay=False):
+        """A file run paused at 2:05 of a 34:08 video, with the backend 'running'."""
+        cfg = C.defaults()
+        cfg["source"] = {"mode": "file", "path": "data/videos/play.mp4", "loop": True}
+        C.save(cfg)
+        status = {"run_id": "r2", "state": "paused", "frame_idx": 50,
+                  "timestamp": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
+                  "fps": 0, "occupancy_raw": 12.0, "occupancy_smooth": 11.0, "label": "LOW",
+                  "blob_count": 3, "bg_age_s": 30, "progress": 1, "message": "",
+                  "video_t": 125.0, "video_duration": 2048.0, "overlay": overlay}
+        io.STATUS_PATH.write_text(json.dumps(status), encoding="utf-8")
+        ok, jpg = cv2.imencode(".jpg", np.zeros((90, 160, 3), np.uint8))
+        for name in io.IMAGE_NAMES:
+            (io.SHARED / name).write_bytes(jpg.tobytes())
+        io.COMMAND_PATH.unlink(missing_ok=True)
+
+    def test_playback_controls_when_paused(self):
+        from unittest import mock
+        from lib import process
+        self.paused_run(overlay=False)
+        try:
+            with mock.patch.object(process.ProcessManager, "is_running", return_value=True):
+                at = AppTest.from_file(MONITOR, default_timeout=30).run()
+                self.assertFalse(at.exception, at.exception)
+                self.assertTrue(any("Paused at 2:05" in i.value for i in at.info))
+                labels = [b.label for b in at.button]
+                self.assertIn("Resume", labels)
+                self.assertIn("-10 s", labels)
+                self.assertIn("+10 s", labels)
+                self.assertTrue(any(i.proto.imgs[0].caption == "Original frame" for i in at.get("image")),
+                                "overlay off: the large panel is the original frame")
+                self.assertIn("Show detections", labels, "overlay off: the button offers to show them")
+                self.assertEqual(at.select_slider(key="jump_to").options[-1], "34:05")
+
+                [b for b in at.button if b.label == "+10 s"][0].click().run()
+                self.assertEqual(io.COMMAND_PATH.read_text(), "seek 135.00")
+                [b for b in at.button if b.label == "-10 s"][0].click().run()
+                self.assertEqual(io.COMMAND_PATH.read_text(), "seek 125.00",
+                                 "based on the pending +10 jump, not the stale status")
+                [b for b in at.button if b.label == "Resume"][0].click().run()
+                self.assertEqual(io.COMMAND_PATH.read_text(), "resume")
+                [b for b in at.button if b.label == "Show detections"][0].click().run()
+                self.assertEqual(io.COMMAND_PATH.read_text(), "overlay on")
+                at.select_slider(key="jump_to").set_value(600).run()               # shown as 10:00
+                self.assertEqual(io.COMMAND_PATH.read_text(), "seek 600.00")
+                self.assertFalse(at.exception, at.exception)
+        finally:
+            io.CONFIG_PATH.unlink(missing_ok=True)
+            io.COMMAND_PATH.unlink(missing_ok=True)
+
     def test_start_refuses_missing_video_without_launching_matlab(self):
         cfg = C.defaults()
         cfg["source"]["path"] = "data/videos/gone.mp4"

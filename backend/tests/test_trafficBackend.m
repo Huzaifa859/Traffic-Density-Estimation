@@ -201,3 +201,90 @@ tc.verifyEqual([cfgs.fixed_background.background.alpha, cfgs.fixed_background.ba
 tc.verifyEqual(cfgs.no_smoothing.density.smooth_window_s, 0.001);
 tc.verifyEqual(cfgs.no_smoothing.roi, cfgs.full.roi, 'everything else unchanged');
 end
+
+% ================================================= playback commands
+function testSeekJumpsAndReportsVideoPosition(tc)
+% Bootstrap ends near 2.2 s; seek 6 skips ahead without a rebuild (< 60 s),
+% leaving frames 61..80.
+writeCommand(tc, 'seek 6');
+trafficBackend(writeCfg(tc));
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'ended');
+tc.verifyEqual(s.frame_idx, 20, 'AbsTol', 1);
+tc.verifyEqual(s.video_duration, 8, 'AbsTol', 0.01);
+tc.verifyFalse(isfile(fullfile(tc.TestData.dir, 'command.txt')));
+end
+
+function testLongSeekRebuildsBackground(tc)
+% With seek_rebuild_s 0.5 the jump back to 0 rebuilds the background
+% (21 frames read from 0), then plays all 80 frames from the start.
+writeCommand(tc, 'seek 0');
+trafficBackend(writeCfg(tc, struct('background', struct('bootstrap_frames', 5, ...
+    'bootstrap_interval_s', 0.5, 'seek_rebuild_s', 0.5))));
+s = readStatus(tc);
+tc.verifyEqual(s.state, 'ended');
+tc.verifyEqual(s.frame_idx, 80, 'AbsTol', 1);
+end
+
+function testOverlayOffWritesPlainFrame(tc)
+writeCommand(tc, 'overlay off');
+trafficBackend(writeCfg(tc));
+s = readStatus(tc);
+tc.verifyFalse(s.overlay);
+img = imread(fullfile(tc.TestData.dir, 'annotated.jpg'));
+yellow = img(:, :, 1) > 200 & img(:, :, 2) > 200 & img(:, :, 3) < 80;
+tc.verifyEqual(nnz(yellow), 0, 'no ROI outline');
+red = img(:, :, 1) > 200 & img(:, :, 2) < 120;
+tc.verifyEqual(nnz(red), 0, 'no red tint');
+end
+
+function testPauseSeekWhilePausedAndStop(tc)
+% Paused before the first frame: status says paused. A seek while paused
+% processes exactly one frame at the new position, then stays paused.
+writeCommand(tc, 'pause');
+log = containers.Map();
+t = timer('Tag', 'test_tb', 'ExecutionMode', 'fixedSpacing', 'Period', 0.1, 'BusyMode', 'drop');
+t.TimerFcn = @(~, ~) pauseTick(tc, log);
+start(t);
+cleanup = onCleanup(@() stopTimer(t));
+trafficBackend(writeCfg(tc, struct('source', struct('mode', 'file', 'path', tc.TestData.video, 'loop', true))));
+tc.verifyTrue(isKey(log, 'first'), 'a paused status was written');
+tc.verifyEqual(log('first').frame_idx, 0, 'nothing processed while paused');
+tc.verifyTrue(isKey(log, 'after'), 'one frame after the seek');
+after = log('after');
+tc.verifyEqual(after.state, 'paused');
+tc.verifyEqual(after.frame_idx, 1);
+tc.verifyEqual(after.video_t, 5, 'AbsTol', 0.15);
+tc.verifyEqual(readStatus(tc).state, 'stopped');
+end
+
+function pauseTick(tc, log)
+try
+    s = readStatus(tc);
+catch
+    return
+end
+if ~strcmp(s.state, 'paused')
+    return
+end
+if ~isKey(log, 'first')
+    log('first') = s;
+    writeCommand(tc, 'seek 5');
+elseif ~isKey(log, 'after') && s.frame_idx == 1
+    log('after') = s;
+    writeCommand(tc, 'stop');
+end
+end
+
+function stopTimer(t)
+stop(t);
+delete(t);
+end
+
+function testMalformedPlaybackCommandsAreIgnored(tc)
+for bad = {'seek', 'seek abc', 'overlay maybe', 'pause now'}
+    writeCommand(tc, bad{1});
+    tc.verifyWarning(@() trafficBackend(writeCfg(tc)), 'traffic:command:unknown', bad{1});
+    tc.verifyEqual(readStatus(tc).state, 'ended');
+end
+end

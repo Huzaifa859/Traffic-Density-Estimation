@@ -146,6 +146,7 @@ cases = {
     '{"background":{"alpha":0.001,"alpha_slow":0.01}}', 'traffic:config:badValue',  'background.alpha_slow'
     '{"background":{"alpha":0.01,"alpha_fg":0.02}}', 'traffic:config:badValue',     'background.alpha_fg'
     '{"background":{"alpha_fg":-0.001}}',            'traffic:config:outOfRange',   'background.alpha_fg'
+    '{"background":{"seek_rebuild_s":-1}}',          'traffic:config:outOfRange',   'background.seek_rebuild_s'
     '{"foreground":{"hysteresis_threshold":1}}',     'traffic:config:badType',      'foreground.hysteresis_threshold'
     '{"morphology":{"reconstruct_open":"yes"}}',     'traffic:config:badType',      'morphology.reconstruct_open'
     '{"foreground":{"hysteresis_max_px":2.5}}',      'traffic:config:badValue',     'foreground.hysteresis_max_px'

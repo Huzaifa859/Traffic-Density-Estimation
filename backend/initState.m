@@ -35,6 +35,7 @@ function state = initState(cfg, roi)
 %     out.historyStarted true once history.csv has been created for this run
 %     out.lastHistoryT   time (s) of the last history.csv row
 %     out.roiEdge        boundarymask(roi), the yellow outline in annotated.jpg
+%     out.skippedWrites  images skipped because a reader held the file
 
 % SPEC 5.3 fixes this radius (strel('disk',3)); it is not in config.json.
 BG_UPDATE_DILATE_RADIUS = 3;
@@ -70,7 +71,8 @@ end
 
 state.cls = struct('t', zeros(0, 1), 'occ', zeros(0, 1), 'label', '', 'candidate', '', 'lastChange', NaN);
 
-state.out = struct('historyStarted', false, 'lastHistoryT', -Inf, 'roiEdge', boundarymask(roi));
+state.out = struct('historyStarted', false, 'lastHistoryT', -Inf, 'roiEdge', boundarymask(roi), ...
+    'skippedWrites', 0);
 end
 
 function w = perspectiveWeights(roi, farWeight)

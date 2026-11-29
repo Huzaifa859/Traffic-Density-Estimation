@@ -1,6 +1,7 @@
 """Live Monitor page (docs/SPEC.md 7.1): start/stop the backend and watch its output."""
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -13,13 +14,17 @@ from lib import io
 from lib.process import grabber_type
 from lib.ui import exit_text, get_manager, label_badge, leftover_banner
 
-REFRESH_S = 0.5            # SPEC 7.1: fragment refreshes every 0.5 s
+REFRESH_S = 0.5            # SPEC 7.1: images and numbers refresh every 0.5 s
+CHART_REFRESH_S = 1.0      # the chart, which is heavier to draw, refreshes less often
 STALE_AFTER_S = 5          # SPEC 7.1: warn if status.timestamp is older than this
 HISTORY_ROWS = 300         # SPEC 7.1: chart shows the last 300 history rows
-PANELS = (("annotated.jpg", "Detections (red) and road area (yellow)"),
-          ("background.jpg", "Background model"),
-          ("mask.jpg", "Foreground mask"),
-          ("processed.jpg", "Preprocessed frame"))
+SKIP_S = 10                # the -10 s / +10 s buttons
+JUMP_STEP_S = 5            # resolution of the "Jump to" slider
+SEEK_PENDING_S = 2.0       # a jump this recent is the base for the next -10 / +10 (status may lag)
+MAIN_CAPTIONS = {True: "Detections (red) and road area (yellow)", False: "Original frame"}
+SMALL_PANELS = (("background.jpg", "Background model"),
+                ("mask.jpg", "Foreground mask"),
+                ("processed.jpg", "Preprocessed frame"))
 
 st.title("Live Monitor")
 pm = get_manager()
@@ -83,6 +88,9 @@ def start():
         return
     st.session_state.monitor_error = None
     st.session_state.run_id = run_cfg["run"]["id"]
+    st.session_state.pop("seek_target", None)
+    st.session_state.pop("jump_to", None)
+    st.session_state.pop("video_duration", None)
     if archived:
         st.toast(f"Previous run archived to shared/runs/{archived.name}")
 
@@ -149,6 +157,68 @@ if st.session_state.get("monitor_error"):
     st.error(st.session_state.monitor_error)
 
 
+# ------------------------------------------------------------ playback
+# Pause / resume / jump drive the backend itself (command.txt), so every
+# panel, number and the chart always show the same moment (README).
+def fmt_time(sec) -> str:
+    sec = max(0, int(round(float(sec or 0))))
+    h, m, x = sec // 3600, sec % 3600 // 60, sec % 60
+    return f"{h}:{m:02d}:{x:02d}" if h else f"{m}:{x:02d}"
+
+
+def number(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def send(action, *args) -> None:
+    try:
+        action(*args)
+    except RuntimeError as e:                     # the backend stopped meanwhile
+        st.session_state.monitor_error = str(e)
+
+
+def seek_to(seconds: float) -> None:
+    send(pm.seek, seconds)
+    st.session_state.seek_target = (max(0.0, float(seconds)), time.time())
+
+
+def skip(delta: float) -> None:
+    status = io.read_json(io.STATUS_PATH) or {}
+    base = number(status.get("video_t")) or 0.0
+    target = st.session_state.get("seek_target")
+    if target and time.time() - target[1] < SEEK_PENDING_S:
+        base = target[0]                          # the last jump has not shown up in status.json yet
+    duration = number(status.get("video_duration"))
+    new = base + delta
+    if duration:
+        new = min(new, max(0.0, duration - 1))
+    seek_to(max(0.0, new))
+
+
+def jump_changed() -> None:
+    seek_to(st.session_state.jump_to)
+
+
+first_status = io.read_json(io.STATUS_PATH) or {}
+# The video's length is missing from status.json while the background is
+# rebuilt; keep the last known value for this run so the "Jump to" slider
+# never disappears mid-run (a slider that comes back resets to 0:00, and the
+# browser reports that as a jump).
+if running and number(first_status.get("video_duration")):
+    st.session_state.video_duration = number(first_status.get("video_duration"))
+duration = st.session_state.get("video_duration") if running else None
+if running and cfg["source"]["mode"] == "file" and duration:
+    options = list(range(0, int(duration) + 1, JUMP_STEP_S))
+    if st.session_state.get("jump_to") not in options:
+        st.session_state.pop("jump_to", None)
+    st.select_slider("Jump to", options=options, key="jump_to", format_func=fmt_time,
+                     on_change=jump_changed,
+                     help="Drag and let go to jump there. A jump longer than the setting "
+                          "'Rebuild after a jump longer than' (Setup > Background model) relearns "
+                          "the background first, which takes about 25 s of video.")
+st.session_state.had_duration = bool(duration)
+
+
 def age_seconds(status: dict) -> float | None:
     try:
         return (datetime.now() - datetime.fromisoformat(status["timestamp"])).total_seconds()
@@ -210,7 +280,7 @@ def live_view():
     status = io.read_json(io.STATUS_PATH)
     state = (status or {}).get("state")
 
-    active_states = ("starting", "bootstrapping", "running")
+    active_states = ("starting", "bootstrapping", "running", "paused")
     died = pm.proc is not None and not now_running and state not in ("stopped", "ended", "error")
     # status.json says a run is active but no backend is running and this server
     # never started one (for example after a Streamlit restart): a stale file.
@@ -230,6 +300,10 @@ def live_view():
         st.info("Starting MATLAB... this takes 10 to 30 seconds.", icon=":material/hourglass_top:")
     elif now_running and state == "bootstrapping":
         st.progress(float(status.get("progress", 0)), text="Building the background model...")
+    elif now_running and state == "paused":
+        t = number(status.get("video_t"))
+        st.info("Paused" + (f" at {fmt_time(t)}" if t is not None else "") + ". Press Resume to continue.",
+                icon=":material/pause:")
     elif state == "error":
         st.error(f"Backend error: {status.get('message', '')}")
         show_log(pm.stderr_tail())
@@ -237,7 +311,7 @@ def live_view():
         st.info("The video has ended (looping is off).")
     elif state == "stopped" and not now_running:
         st.caption("Backend stopped. Last values are shown.")
-    if state == "running" and now_running:          # a dead process is reported above instead
+    if state in ("running", "paused") and now_running:   # a dead process is reported above instead
         age = age_seconds(status)
         if age is not None and age > STALE_AFTER_S:
             st.warning(f"Backend not responding (last update {age:.0f} s ago).")
@@ -248,20 +322,27 @@ def live_view():
         st.info("Press **Start** to run the backend on the configured source.")
         return
 
+    # A file video's length appears in status.json after the first frame:
+    # rerun the page once so the "Jump to" slider shows up.
+    if now_running and number((status or {}).get("video_duration")) and not st.session_state.get("had_duration"):
+        st.rerun(scope="app")
+
+    # ---- playback buttons and position
+    if now_running:
+        playback_bar(status or {}, state)
+
     # ---- panels and label
     left, right = st.columns([3, 1.2])
     with left:
-        for row in (PANELS[:2], PANELS[2:]):
-            cols = st.columns(2)
-            for col, (name, caption) in zip(cols, row):
-                data = io.read_bytes(io.SHARED / name)
-                if data:
-                    col.image(data, caption=caption, width="stretch")
-                else:
-                    col.caption(f"{caption}: waiting for the first frame")
+        caption = MAIN_CAPTIONS[bool((status or {}).get("overlay", True))]
+        data = io.read_bytes(io.SHARED / "annotated.jpg")
+        if data:
+            st.image(data, caption=caption, width="stretch")
+        else:
+            st.caption(f"{caption}: waiting for the first frame")
     with right:
         s = status or {}
-        if state == "running":
+        if state in ("running", "paused"):
             st.session_state.last_running_status = s
         elif state in ("bootstrapping", "starting") or died:
             # A recalibration or re-bootstrap writes a status without values;
@@ -280,8 +361,46 @@ def live_view():
         m5.metric("Blobs", f"{s.get('blob_count', 0)}")
         m6.metric("Background age", f"{s.get('bg_age_s', 0):.0f} s")
         ingest_panel()
+    cols = st.columns(3)
+    for col, (name, caption) in zip(cols, SMALL_PANELS):
+        data = io.read_bytes(io.SHARED / name)
+        if data:
+            col.image(data, caption=caption, width="stretch")
+        else:
+            col.caption(f"{caption}: waiting for the first frame")
 
-    # ---- history chart
+
+def playback_bar(status: dict, state: str | None) -> None:
+    """Pause / Resume, -10 s / +10 s, detections on/off and the position in the video.
+
+    Every label comes from status.json, so the buttons always show what the
+    backend is doing (no widget state of their own that could drift).
+    """
+    active = state in ("running", "paused")
+    paused = state == "paused"
+    overlay = bool(status.get("overlay", True))
+    file_src = cfg["source"]["mode"] == "file"
+    b1, b2, b3, b4, pos = st.columns([1.1, 0.8, 0.8, 1.6, 3.2], vertical_alignment="center")
+    b1.button("Resume" if paused else "Pause", key="play_pause", width="stretch", disabled=not active,
+              icon=":material/play_arrow:" if paused else ":material/pause:",
+              on_click=send, args=(pm.resume if paused else pm.pause,))
+    b4.button("Hide detections" if overlay else "Show detections", key="overlay", width="stretch",
+              disabled=not active, icon=":material/visibility_off:" if overlay else ":material/visibility:",
+              on_click=send, args=(pm.set_overlay, not overlay),
+              help="Switch the large panel between the frame with detections and the original frame. "
+                   "Everything else keeps working.")
+    if not file_src:
+        pos.caption("Live source: pausing stops processing; jumping is only possible in a video file.")
+        return
+    b2.button(f"-{SKIP_S} s", key="back", width="stretch", disabled=not active, on_click=skip, args=(-SKIP_S,))
+    b3.button(f"+{SKIP_S} s", key="forward", width="stretch", disabled=not active, on_click=skip, args=(SKIP_S,))
+    t, d = number(status.get("video_t")), number(status.get("video_duration"))
+    if t is not None and d:
+        pos.progress(min(1.0, t / d), text=f"{fmt_time(t)} / {fmt_time(d)}")
+
+
+@st.fragment(run_every=CHART_REFRESH_S)
+def history_view():
     df = io.read_history(last_n=HISTORY_ROWS)
     if df is not None and len(df) >= 2:
         st.altair_chart(history_chart(df, cfg["density"]["low_max"], cfg["density"]["high_min"]),
@@ -289,3 +408,4 @@ def live_view():
 
 
 live_view()
+history_view()

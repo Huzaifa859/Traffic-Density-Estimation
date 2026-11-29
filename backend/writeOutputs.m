@@ -4,16 +4,24 @@ function state = writeOutputs(sharedDir, r, bg, roi, info, state, cfg)
 %     r     result of processFrame: rgb, g, fg, blobs, occ, occS, label
 %     bg    current background model
 %     info  runId, frameIdx, fps, tNow (s), optional message (status.json
-%           "message", for example a rejected config change)
+%           "message", for example a rejected config change), optional
+%           overlay (default true; false writes annotated.jpg without the
+%           red tint and ROI outline), optional videoT / videoDuration
+%           (file mode: position and length of the video in seconds, for
+%           status.json video_t / video_duration)
 %
 %   Images, all at the processed size and written atomically as JPEG with
 %   cfg.output.jpeg_quality:
 %     annotated.jpg   frame, foreground tinted red (60% frame + 40% red),
-%                     ROI outline in yellow, no text
+%                     ROI outline in yellow, no text (writeAnnotated)
 %     mask.jpg        final foreground mask (white on black)
 %     background.jpg  background model, color
 %     processed.jpg   preprocessed grayscale frame
 %   status.json gets state=running with this frame's values.
+%   If an image cannot be replaced because the UI is reading it at that
+%   moment (Windows locks an open file; atomicMove retries a few times),
+%   that image is skipped for this frame and state.out.skippedWrites is
+%   increased: the next frame writes it again, so the run goes on.
 %   history.csv gets a row when cfg.output.history_every_s has passed since
 %   the last one (the first frame always writes one). The first row of a
 %   run creates the file with its header, replacing an older file; the UI
@@ -26,14 +34,25 @@ q = cfg.output.jpeg_quality;
 if ~isequal(size(state.out.roiEdge), size(roi))
     error('traffic:outputs:staleState', 'state.out.roiEdge does not match the ROI size. Rebuild state.');
 end
-writeJpeg(annotate(r.rgb, r.fg, state.out.roiEdge), fullfile(sharedDir, 'annotated.jpg'), q);
-writeJpeg(uint8(r.fg) * 255, fullfile(sharedDir, 'mask.jpg'), q);
-writeJpeg(uint8(bg.rgb), fullfile(sharedDir, 'background.jpg'), q);
-writeJpeg(r.g, fullfile(sharedDir, 'processed.jpg'), q);
+overlay = ~isfield(info, 'overlay') || info.overlay;
+skipped = 0;
+skipped = skipped + skipIfLocked(@() writeAnnotated(sharedDir, r.rgb, r.fg, state.out.roiEdge, overlay, q), ...
+    fullfile(sharedDir, 'annotated.jpg'));
+skipped = skipped + skipIfLocked(@() writeJpeg(uint8(r.fg) * 255, fullfile(sharedDir, 'mask.jpg'), q), ...
+    fullfile(sharedDir, 'mask.jpg'));
+skipped = skipped + skipIfLocked(@() writeJpeg(uint8(bg.rgb), fullfile(sharedDir, 'background.jpg'), q), ...
+    fullfile(sharedDir, 'background.jpg'));
+skipped = skipped + skipIfLocked(@() writeJpeg(r.g, fullfile(sharedDir, 'processed.jpg'), q), ...
+    fullfile(sharedDir, 'processed.jpg'));
+state.out.skippedWrites = state.out.skippedWrites + skipped;
 
 message = '';
 if isfield(info, 'message')
     message = info.message;
+end
+video = struct('video_t', NaN, 'video_duration', NaN);
+if isfield(info, 'videoT')
+    video = struct('video_t', info.videoT, 'video_duration', info.videoDuration);
 end
 writeStatus(sharedDir, info.runId, 'running', struct( ...
     'frame_idx', info.frameIdx, ...
@@ -44,7 +63,10 @@ writeStatus(sharedDir, info.runId, 'running', struct( ...
     'blob_count', r.blobs.count, ...
     'bg_age_s', posixtime(datetime('now')) - bg.builtAt, ...
     'progress', 1, ...
-    'message', message));
+    'message', message, ...
+    'video_t', video.video_t, ...
+    'video_duration', video.video_duration, ...
+    'overlay', overlay));
 
 if info.tNow - state.out.lastHistoryT >= cfg.output.history_every_s
     appendHistory(fullfile(sharedDir, 'history.csv'), ~state.out.historyStarted, info, r);
@@ -54,22 +76,20 @@ end
 end
 
 % -------------------------------------------------------------------------
-function img = annotate(rgb, fg, edge)
-% Blend 60% frame + 40% pure red on foreground pixels, then draw the ROI
-% boundary (precomputed boundarymask(roi)) in yellow.
-TINT = 0.4;
-img = single(rgb);
-red = single(reshape([255 0 0], 1, 1, 3));
-m = repmat(fg, 1, 1, 3);
-tinted = (1 - TINT) * img + TINT * red;
-img(m) = tinted(m);
-img = uint8(img);
-
-yellow = uint8([255 255 0]);
-for c = 1:3
-    ch = img(:, :, c);
-    ch(edge) = yellow(c);
-    img(:, :, c) = ch;
+function n = skipIfLocked(writeFn, finalPath)
+% 1 if the file could not be replaced (held open by a reader), else 0.
+n = 0;
+try
+    writeFn();
+catch e
+    if ~strcmp(e.identifier, 'traffic:io:moveFailed')
+        rethrow(e);
+    end
+    tmp = [finalPath '.tmp'];
+    if isfile(tmp)
+        delete(tmp);
+    end
+    n = 1;
 end
 end
 

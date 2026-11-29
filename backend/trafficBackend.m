@@ -9,13 +9,30 @@ function trafficBackend(cfgPath)
 %     matlab -batch "addpath('backend'); trafficBackend('shared/config.json')"
 %
 %   status.json states: starting -> bootstrapping (progress 0..1) ->
-%   running -> stopped (command), ended (file finished, source.loop false)
-%   or error (message set; the error is rethrown so matlab -batch exits
-%   with a non-zero code). stopped and ended keep the last frame's values.
+%   running (or paused) -> stopped (command), ended (file finished,
+%   source.loop false) or error (message set; the error is rethrown so
+%   matlab -batch exits with a non-zero code). stopped and ended keep the
+%   last frame's values.
 %
 %   Commands (command.txt in the same folder, read and deleted every loop):
 %     stop          exit cleanly, state=stopped
 %     recalibrate   rebuild the background (recalibrateBackground)
+%   Playback commands for the Live Monitor (extension beyond SPEC 4.2,
+%   README):
+%     pause         stop reading frames; the outputs keep the last frame
+%                   and status.json says state=paused (rewritten about
+%                   twice a second, so the UI can tell it from a dead
+%                   backend). Commands and config edits are still handled.
+%     resume        continue reading frames
+%     seek <s>      file mode: jump to <s> seconds of video (clamped to
+%                   the video). Smoothing, hysteresis and dwell restart;
+%                   a jump longer than background.seek_rebuild_s also
+%                   rebuilds the background (the light may differ), then
+%                   playback continues from <s>. While paused, one frame
+%                   is processed so the panels show the new moment. A live
+%                   source cannot seek (the status message says so).
+%     overlay on|off  draw the detections and ROI on annotated.jpg or not
+%                   (the frame is redrawn at once when paused)
 %   Automatic background resets requested by updateBackground are handled
 %   here too. After any recalibration the label restarts from the plain
 %   thresholds, like the first label after bootstrap.
@@ -42,6 +59,10 @@ function trafficBackend(cfgPath)
 % (refreshed every HEARTBEAT_S). Display behaviour, not tunables.
 LIVE_STALL_S = 2;
 HEARTBEAT_S = 1;
+% While paused: status.json is rewritten every PAUSE_BEAT_S and commands
+% are checked every PAUSE_POLL_S. Display behaviour, not tunables.
+PAUSE_BEAT_S = 0.5;
+PAUSE_POLL_S = 0.05;
 
 cfgPath = absolutePath(char(cfgPath));
 sharedDir = fileparts(cfgPath);
@@ -68,12 +89,43 @@ try
     finalState = 'stopped';
     lastValues = struct('frame_idx', 0, 'progress', 1);
     notice = '';            % runtime message (failed recalibration or reload)
+    paused = false;         % Live Monitor playback (pause / resume / seek)
+    stepOnce = false;       % process one frame while paused (after a seek)
+    overlay = true;         % annotated.jpg with detections and ROI outline
+    lastR = [];             % last processFrame result, to redraw annotated.jpg
+    lastPauseBeat = -Inf;
     while true
-        switch readAndClearCommand(sharedDir)
+        [cmd, arg] = readAndClearCommand(sharedDir);
+        switch cmd
             case 'stop'
                 break
             case 'recalibrate'
                 [bg, src, state, notice] = recalibrate(bg, src, cfg, roi, state, 'manual', progress);
+            case 'pause'
+                paused = true;
+                lastPauseBeat = -Inf;
+            case 'resume'
+                paused = false;
+                frameTimes = zeros(0, 1);          % FPS restarts after the pause
+                lastFrameT = toc(runClock);        % a live source did not stall
+            case 'overlay'
+                overlay = arg;
+                lastValues.overlay = overlay;
+                if ~isempty(lastR) && isequal(size(lastR.fg), size(state.out.roiEdge))
+                    try
+                        writeAnnotated(sharedDir, lastR.rgb, lastR.fg, state.out.roiEdge, overlay, ...
+                            cfg.output.jpeg_quality);
+                    catch e
+                        if ~strcmp(e.identifier, 'traffic:io:moveFailed')
+                            rethrow(e);
+                        end                          % busy file: the next frame redraws it
+                    end
+                end
+                lastPauseBeat = -Inf;
+            case 'seek'
+                [src, bg, state, notice, moved] = seekTo(arg, src, bg, cfg, roi, state, progress);
+                stepOnce = moved && paused;
+                lastFrameT = toc(runClock);
         end
         if state.bg.resetRequested
             [bg, src, state, notice] = recalibrate(bg, src, cfg, roi, state, 'auto', progress);
@@ -90,6 +142,19 @@ try
             catch e
                 notice = ['Config change could not be applied: ' e.message];
             end
+        end
+
+        if paused && ~stepOnce
+            if toc(runClock) - lastPauseBeat >= PAUSE_BEAT_S
+                v = lastValues;
+                v.fps = 0;
+                v.message = firstNonEmpty(watch.message, notice);
+                v.overlay = overlay;
+                writeStatus(sharedDir, runId, 'paused', v);
+                lastPauseBeat = toc(runClock);
+            end
+            pause(PAUSE_POLL_S);
+            continue
         end
 
         [frame, ok, src] = getFrame(src, cfg);
@@ -117,19 +182,27 @@ try
 
         tNow = toc(runClock);
         [bg, state, r] = processFrame(frame, bg, roi, state, cfg, tNow);
+        lastR = struct('rgb', r.rgb, 'fg', r.fg);
 
         frameIdx = frameIdx + 1;
         [fps, frameTimes] = recentFps(frameTimes, toc(runClock));
-        message = watch.message;
-        if isempty(message)
-            message = notice;
+        if stepOnce
+            fps = 0;                       % a single frame shown while paused
+            stepOnce = false;
+            lastPauseBeat = -Inf;          % say "paused" again right away
         end
         info = struct('runId', runId, 'frameIdx', frameIdx, 'fps', fps, 'tNow', tNow, ...
-            'message', message);
+            'message', firstNonEmpty(watch.message, notice), 'overlay', overlay);
+        [videoT, videoDuration] = videoPosition(src);
+        if ~isnan(videoT)
+            info.videoT = videoT;
+            info.videoDuration = videoDuration;
+        end
         state = writeOutputs(sharedDir, r, bg, roi, info, state, cfg);
         lastValues = struct('frame_idx', frameIdx, 'occupancy_raw', r.occ, ...
             'occupancy_smooth', r.occS, 'label', r.label, 'blob_count', r.blobs.count, ...
-            'bg_age_s', posixtime(datetime('now')) - bg.builtAt, 'progress', 1);
+            'bg_age_s', posixtime(datetime('now')) - bg.builtAt, 'progress', 1, ...
+            'video_t', videoT, 'video_duration', videoDuration, 'overlay', overlay);
     end
     writeStatus(sharedDir, runId, finalState, lastValues);
 catch e
@@ -264,23 +337,85 @@ else
 end
 end
 
-function cmd = readAndClearCommand(sharedDir)
-% One word per write (SPEC 4.2). Unknown words are ignored with a warning.
+function [cmd, arg] = readAndClearCommand(sharedDir)
+% One command per write (SPEC 4.2, plus the playback commands in the
+% header). Returns cmd '' when there is none; unknown text is ignored with
+% a warning. arg: seconds for seek, true/false for overlay, else [].
 cmd = '';
+arg = [];
 path = fullfile(sharedDir, 'command.txt');
 if ~isfile(path)
     return
 end
 try
-    cmd = lower(strtrim(fileread(path)));
+    text = lower(strtrim(fileread(path)));
     delete(path);
 catch
-    cmd = '';            % file being written right now; read it next loop
+    return               % file being written right now; read it next loop
+end
+parts = strsplit(text);
+switch parts{1}
+    case {'stop', 'recalibrate', 'pause', 'resume'}
+        if numel(parts) == 1
+            cmd = parts{1};
+        end
+    case 'overlay'
+        if numel(parts) == 2 && any(strcmp(parts{2}, {'on', 'off'}))
+            cmd = 'overlay';
+            arg = strcmp(parts{2}, 'on');
+        end
+    case 'seek'
+        if numel(parts) == 2
+            v = str2double(parts{2});
+            if isfinite(v)
+                cmd = 'seek';
+                arg = v;
+            end
+        end
+end
+if isempty(cmd)
+    warning('traffic:command:unknown', 'Ignoring unknown command "%s".', text);
+end
+end
+
+function [src, bg, state, notice, moved] = seekTo(t, src, bg, cfg, roi, state, progress)
+% Jump to t seconds of a video file (see the header). moved is false for a
+% live source, which cannot seek.
+notice = '';
+moved = false;
+if ~strcmp(src.mode, 'file')
+    notice = 'Jumping is only possible when the source is a video file.';
     return
 end
-if ~any(strcmp(cmd, {'stop', 'recalibrate'}))
-    warning('traffic:command:unknown', 'Ignoring unknown command "%s".', cmd);
-    cmd = '';
+t = min(max(t, 0), max(0, src.reader.Duration - 1 / src.fps));
+from = src.reader.CurrentTime;
+src.reader.CurrentTime = t;
+if abs(t - from) > cfg.background.seek_rebuild_s
+    [bg, src, state, notice] = recalibrate(bg, src, cfg, roi, state, 'manual', progress);
+    src.reader.CurrentTime = t;          % the rebuild read ahead; play from t
+else
+    fresh = initState(cfg, roi);
+    state.cls = fresh.cls;               % smoothing, hysteresis and dwell restart
+end
+moved = true;
+end
+
+function [t, duration] = videoPosition(src)
+% Time of the frame just read and the video's length (file mode), else NaN.
+if strcmp(src.mode, 'file')
+    t = max(0, src.reader.CurrentTime - 1 / src.fps);
+    duration = src.reader.Duration;
+else
+    t = NaN;
+    duration = NaN;
+end
+end
+
+function s = firstNonEmpty(a, b)
+if isempty(a)
+    s = b;
+else
+    s = a;
 end
 end
 
@@ -307,7 +442,7 @@ function markStoppedIfInterrupted(sharedDir)
 % the last values.
 try
     s = jsondecode(fileread(fullfile(sharedDir, 'status.json')));
-    if any(strcmp(s.state, {'starting', 'bootstrapping', 'running'}))
+    if any(strcmp(s.state, {'starting', 'bootstrapping', 'running', 'paused'}))
         keep = rmfield(s, {'run_id', 'state', 'timestamp'});
         keep.fps = 0;
         keep.message = 'Backend exited without a stop command.';

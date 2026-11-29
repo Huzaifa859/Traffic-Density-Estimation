@@ -27,7 +27,7 @@ DEFAULTS: dict = {
     "background": {"bootstrap_frames": 50, "bootstrap_interval_s": 0.5,
                    "alpha": 0.01, "alpha_slow": 0.002, "slow_above_occ": 40,
                    "reset_roi_frac": 0.8, "reset_after_s": 2,
-                   "alpha_fg": 0},
+                   "alpha_fg": 0, "seek_rebuild_s": 60},
     "foreground": {"thresh_floor": 25, "use_otsu": True,
                    "shadow_suppression": True, "shadow_v_lo": 0.4, "shadow_v_hi": 0.95,
                    "shadow_hs_tol": 0.1, "hysteresis_threshold": False,
@@ -46,6 +46,7 @@ DEFAULTS: dict = {
 EXTENSIONS = {("preprocess", "stabilize"): False,
               ("preprocess", "stabilize_max_px"): 8,
               ("background", "alpha_fg"): 0,
+              ("background", "seek_rebuild_s"): 60,
               ("foreground", "hysteresis_threshold"): False,
               ("foreground", "hysteresis_max_px"): 4,
               ("morphology", "reconstruct_open"): False}
@@ -95,6 +96,10 @@ PARAMS: tuple[Param, ...] = (
     Param("background", "alpha_fg", "Learning rate under detections (0 = off)", "float", 0, 0.01, 0.0005,
           help="Lets false detections that never go away (an edge moved by camera sway) fade out. "
                "0 keeps the SPEC behaviour. Not applied in heavy traffic, so queues are not absorbed."),
+    Param("background", "seek_rebuild_s", "Rebuild after a jump longer than (s)", "float", 0, 600, 5,
+          help="Live Monitor playback controls: after a jump in the video longer than this, the background "
+               "is learned again (about 25 s of video), because the light may have changed. Shorter jumps "
+               "keep it; it adapts within seconds."),
     Param("foreground", "thresh_floor", "Threshold floor (gray levels)", "int", 0, 255, 1),
     Param("foreground", "use_otsu", "Use Otsu threshold", "bool"),
     Param("foreground", "shadow_suppression", "Shadow suppression", "bool"),

@@ -122,11 +122,27 @@ def write_text_atomic(path: Path, text: str) -> None:
     raise OSError(f"Could not replace {path}: {last_error}")
 
 
+PLAIN_COMMANDS = ("stop", "recalibrate", "pause", "resume", "overlay on", "overlay off")
+
+
 def write_command(word: str) -> None:
-    """command.txt holds one word per write (SPEC 4.2)."""
-    if word not in ("stop", "recalibrate"):
+    """command.txt holds one command per write (SPEC 4.2).
+
+    stop and recalibrate are the SPEC's; pause, resume, overlay on/off and
+    "seek <seconds>" are the Live Monitor's playback extension (README).
+    """
+    parts = word.split()
+    ok = word in PLAIN_COMMANDS or (len(parts) == 2 and parts[0] == "seek" and _is_seconds(parts[1]))
+    if not ok:
         raise ValueError(f"Unknown command {word!r}")
     write_text_atomic(COMMAND_PATH, word)
+
+
+def _is_seconds(text: str) -> bool:
+    try:
+        return float(text) >= 0
+    except ValueError:
+        return False
 
 
 def archive_outputs(shared: Path = SHARED) -> Path | None:

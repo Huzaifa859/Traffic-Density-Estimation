@@ -84,11 +84,27 @@ python -m venv .venv
 
 2. **Live Monitor**: press **Start**. MATLAB takes 10 to 30 s to start, then spends
    about 25 s of video learning the empty road (the background), and the panels start
-   updating: the frame with detections (red) and the road area (yellow), the background
-   model, the foreground mask and the preprocessed frame, the LOW / MEDIUM / HIGH label,
-   occupancy, FPS, and a chart of the last few minutes against the two thresholds.
-   **Stop** ends the run; **Recalibrate** relearns the background (for example after
-   the light changes). The **Video** picker above the buttons switches video quickly.
+   updating: a large frame with detections (red) and the road area (yellow), the
+   background model, the foreground mask and the preprocessed frame, the
+   LOW / MEDIUM / HIGH label, occupancy, FPS, and a chart of the last few minutes
+   against the two thresholds. **Stop** ends the run; **Recalibrate** relearns the
+   background (for example after the light changes). The **Video** picker above the
+   buttons switches video quickly.
+
+   While a video file runs you can move around in it, and every panel, number and the
+   chart follow, because the controls drive MATLAB itself:
+   - **Pause / Resume**: processing stops on the current frame and continues from it.
+   - **-10 s / +10 s** and **Jump to** (drag the slider and let go): jump in the video.
+     The label's smoothing restarts at the new position; a jump longer than a minute
+     (Setup > Background model > "Rebuild after a jump longer than") first relearns the
+     background, about 25 s of video, because the light may have changed. A jump while
+     paused shows that one frame and stays paused.
+   - **Hide detections / Show detections**: the large panel shows the original frame or
+     the frame with detections; nothing else changes.
+
+   With a live source (phone, stream) only Pause and the detections button are
+   available: a live stream cannot jump. A run's history mixes the parts of the video
+   you watched, so use an offline evaluation (Evaluation page) for accuracy numbers.
 
 3. **Analysis**: pick any run (the newest is selected; older runs are archived in
    `shared/runs/`) for its duration, mean and peak occupancy, the time spent in each
@@ -142,6 +158,7 @@ the same live path in real time, so live mode can be shown without any network.
 | "Backend not responding" | MATLAB has not written its status for over 5 s, usually because the computer is overloaded. Stop and start again. |
 | Low FPS | Run on mains power: Windows throttles the CPU on battery (on the development laptop the rate fell from 18 to under 6 fps at low battery). Close other heavy programs. The target is at least 5 fps. |
 | Many false detections on the road surface | Draw the road area more tightly and check that the camera does not move. For a swaying camera try Setup > Preprocessing > **Cancel camera shake**. Press **Recalibrate** after a sudden lighting change. |
+| The Pause / jump buttons do nothing | The backend was started before this feature existed: press **Stop**, then **Start**. Jumping only works for video files. |
 | The phone stream does not connect | Same network? Does `http://<phone-ip>:8080` open in the laptop's browser? Try the phone's hotspot instead of public Wi-Fi. Allow Python through the Windows firewall if asked. |
 | A banner about processes from an earlier session | The app was closed while MATLAB or the grabber was still running. **Keep watching** takes them over; **Stop them** ends them. |
 | The browser shows "This site can't be reached" | `run.bat` is not running or stopped with an error (read its window), or port 8501 is used by another Streamlit app. |
@@ -603,6 +620,52 @@ then ended both cleanly (state stopped, ingest ended, registry empty, no process
 Note: stopping the server from the Claude preview pane kills its whole process tree,
 so leftovers cannot happen there; they can when Streamlit itself crashes or its
 `run.bat` window is closed, which is what this test reproduced.
+
+### Live Monitor playback controls (extension after M8)
+
+Asked for after M8: watch the original video at the top and move around in it while
+everything else follows. A separate browser video player would play on its own clock
+and show a different moment from the one being analysed, so the controls drive the
+backend instead. Changes beyond the SPEC:
+
+- **`command.txt` (SPEC 4.2)** also accepts `pause`, `resume`, `seek <seconds>` and
+  `overlay on` / `overlay off` (still one command per write; malformed text is ignored
+  with a warning, like an unknown word).
+- **`status.json` (SPEC 4.3)** has a new state `paused`, rewritten about twice a second
+  while paused so the UI can tell it from a dead backend, and three new fields:
+  `video_t` and `video_duration` (file mode: position and length in seconds; `null` for
+  a live source) and `overlay`.
+- **`annotated.jpg` (SPEC 4.4)** is the plain frame while the detections are hidden.
+- **New setting `background.seek_rebuild_s`** (default 60 s): a jump longer than this
+  rebuilds the background from the new position, then playback continues from there.
+  Shorter jumps keep the background, which adapts within seconds.
+- After a jump the smoothing window, hysteresis and minimum dwell restart, so the label
+  does not carry values from the old position. While paused, a jump processes one frame
+  so the panels show the new moment. Live sources ignore `seek` and say so in the status
+  message.
+- **Live Monitor layout:** a large frame at the top with the label and numbers beside
+  it, the background, mask and preprocessed frame in a row below, then the chart. The
+  images and numbers still refresh every 0.5 s (SPEC 7.1); the chart refreshes every
+  second because it is the heaviest part. Every button label comes from `status.json`,
+  so the buttons always show the backend's real state: an on/off switch kept its own
+  state and, after the backend restarted, once sent a change nobody made; the "Jump to"
+  slider stays visible for the whole run for the same reason (a slider that disappeared
+  during a background rebuild came back at 0:00 and that was taken as a jump).
+- **A busy file no longer stops the run.** Trying the controls with two browser sessions
+  open, the backend once stopped with an error: Windows cannot replace a file while a
+  reader has it open, and the SPEC's 5 retries 5 ms apart ran out. Now an image that
+  cannot be replaced is skipped for that frame (the next frame writes it again) and
+  counted in `state.out.skippedWrites`; a running / paused status that cannot be
+  replaced is skipped with a warning; a final state (ended, stopped, error) gets one
+  more attempt after 0.2 s and still raises an error if that fails. In a stress test
+  with two sessions polling, six status updates in a minute were skipped and the run
+  carried on.
+
+Tested end to end on the motorway video in a separate copy of the app: pause (frame
+count frozen, status refreshed), +10 s while paused (one frame at the new time, still
+paused, smoothing restarted), hiding the detections while paused (the frame redrawn at
+once), a jump from 0:41 to 17:25 (one background rebuild, playback from 17:25), and
+-10 s (no rebuild).
 
 ### End-to-end check before M6
 

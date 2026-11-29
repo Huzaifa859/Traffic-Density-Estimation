@@ -51,7 +51,8 @@ function testStatusHasExactSpecFields(tc)
 writeStatus(tc.TestData.dir, 'run1', 'bootstrapping', struct('progress', 0.4567));
 s = jsondecode(fileread(fullfile(tc.TestData.dir, 'status.json')));
 tc.verifyEqual(fieldnames(s), {'run_id'; 'state'; 'frame_idx'; 'timestamp'; 'fps'; ...
-    'occupancy_raw'; 'occupancy_smooth'; 'label'; 'blob_count'; 'bg_age_s'; 'progress'; 'message'});
+    'occupancy_raw'; 'occupancy_smooth'; 'label'; 'blob_count'; 'bg_age_s'; 'progress'; 'message'; ...
+    'video_t'; 'video_duration'; 'overlay'});
 tc.verifyEqual(s.run_id, 'run1');
 tc.verifyEqual(s.state, 'bootstrapping');
 tc.verifyEqual(s.progress, 0.46, 'rounded to 2 decimals');
@@ -60,7 +61,11 @@ tc.verifyFalse(isfile(fullfile(tc.TestData.dir, 'status.json.tmp')), 'temp file 
 end
 
 function testStatusRejectsBadInput(tc)
-tc.verifyError(@() writeStatus(tc.TestData.dir, 'r', 'paused'), 'traffic:status:badState');
+tc.verifyError(@() writeStatus(tc.TestData.dir, 'r', 'sleeping'), 'traffic:status:badState');
+writeStatus(tc.TestData.dir, 'r', 'paused');      % playback extension: a valid state
+s = jsondecode(fileread(fullfile(tc.TestData.dir, 'status.json')));
+tc.verifyEqual(s.state, 'paused');
+tc.verifyEmpty(s.video_t, 'video_t is null when unknown');
 tc.verifyError(@() writeStatus(tc.TestData.dir, 'r', 'running', struct('speed', 1)), 'traffic:status:badField');
 end
 
@@ -158,4 +163,45 @@ writeOutputs(tc.TestData.dir, r, bg, roi, makeInfo(1, 0), initState(cfg, roi), c
 lines = strsplit(strtrim(fileread(old)), newline);
 tc.verifyNumElements(lines, 2);
 tc.verifySubstring(lines{1}, 'timestamp,frame_idx');
+end
+
+% ============================================ a reader holding a file
+function testBusyImageIsSkippedNotFatal(tc)
+% A Java FileInputStream opens without FILE_SHARE_DELETE, like a Windows
+% reader that blocks the rename: that one image is skipped for the frame.
+cfg = makeCfg(tc);
+[r, bg, roi] = sampleFrame();
+state = initState(cfg, roi);
+state = writeOutputs(tc.TestData.dir, r, bg, roi, makeInfo(1, 0), state, cfg);
+maskPath = fullfile(tc.TestData.dir, 'mask.jpg');
+before = dir(maskPath);
+held = java.io.FileInputStream(maskPath);
+closer = onCleanup(@() held.close());
+r.fg(:) = false;
+state = writeOutputs(tc.TestData.dir, r, bg, roi, makeInfo(2, 1), state, cfg);
+tc.verifyEqual(state.out.skippedWrites, 1, 'only the held image was skipped');
+after = dir(maskPath);
+tc.verifyEqual(after.bytes, before.bytes, 'the old mask stays until the next frame');
+tc.verifyFalse(isfile([maskPath '.tmp']), 'no temp file left behind');
+s = jsondecode(fileread(fullfile(tc.TestData.dir, 'status.json')));
+tc.verifyEqual(s.frame_idx, 2, 'status still written');
+clear closer
+state = writeOutputs(tc.TestData.dir, r, bg, roi, makeInfo(3, 2), state, cfg);
+tc.verifyEqual(state.out.skippedWrites, 1, 'written again once the reader is gone');
+end
+
+function testBusyStatusIsSkippedWhileRunning(tc)
+writeStatus(tc.TestData.dir, 'r', 'running', struct('frame_idx', 1));
+p = fullfile(tc.TestData.dir, 'status.json');
+held = java.io.FileInputStream(p);
+closer = onCleanup(@() held.close());
+tc.verifyWarning(@() writeStatus(tc.TestData.dir, 'r', 'running', struct('frame_idx', 2)), ...
+    'traffic:io:statusSkipped');
+tc.verifyFalse(isfile([p '.tmp']));
+tc.verifyError(@() writeStatus(tc.TestData.dir, 'r', 'stopped'), 'traffic:io:moveFailed', ...
+    'a final state is not silently dropped');
+clear closer
+writeStatus(tc.TestData.dir, 'r', 'stopped');
+s = jsondecode(fileread(p));
+tc.verifyEqual(s.state, 'stopped');
 end

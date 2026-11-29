@@ -296,9 +296,26 @@ class ProcessManager:
         return how
 
     def recalibrate(self) -> None:
+        self._command("recalibrate")
+
+    # Playback (Live Monitor extension, README): the backend pauses, resumes,
+    # jumps in a video file, or draws annotated.jpg without detections.
+    def pause(self) -> None:
+        self._command("pause")
+
+    def resume(self) -> None:
+        self._command("resume")
+
+    def seek(self, seconds: float) -> None:
+        self._command(f"seek {max(0.0, float(seconds)):.2f}")
+
+    def set_overlay(self, on: bool) -> None:
+        self._command("overlay on" if on else "overlay off")
+
+    def _command(self, word: str) -> None:
         if not self.is_running():
             raise RuntimeError("The backend is not running.")
-        io.write_command("recalibrate")
+        io.write_command(word)
 
     # ============================================================ grabber
     def grabber_running(self) -> bool:
