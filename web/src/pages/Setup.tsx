@@ -1,0 +1,332 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Camera, Check, Clapperboard, FolderOpen, Link2, Loader2, Map as MapIcon, Radio, Save, SlidersHorizontal, Undo, Video as VideoIcon } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "@/lib/api";
+import { useLive } from "@/lib/live";
+import { fmtTime, fileName } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import type { Config, Schema, Video } from "@/lib/types";
+import { Button } from "@/components/ui/button";
+import { Badge, Card, CardBody, CardHeader, FieldLabel, Input, Reveal, Skeleton } from "@/components/ui/primitives";
+import { Accordion, AccordionItem, Select, Switch } from "@/components/ui/controls";
+import { Banner, EmptyState } from "@/components/ui/status";
+import { RoiEditor, type Pt } from "@/components/RoiEditor";
+import { ParamField } from "@/components/ParamField";
+
+interface ConfigResponse { config: Config; problems: string[]; kind: string; saved: boolean }
+
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+const toPts = (c: Config): Pt[] => c.roi.x.map((x, i) => [x, c.roi.y[i]] as Pt);
+const isFileKind = (k: string) => k === "file" || k === "file_live";
+
+export default function Setup() {
+  const qc = useQueryClient();
+  const { live } = useLive();
+  const schema = useQuery({ queryKey: ["schema"], queryFn: () => api.get<Schema>("/api/schema"), staleTime: Infinity });
+  const videos = useQuery({ queryKey: ["videos"], queryFn: () => api.get<{ videos: Video[] }>("/api/videos") });
+
+  const [saved, setSaved] = useState<Config | null>(null);
+  const [draft, setDraft] = useState<Config | null>(null);
+  const [kind, setKind] = useState("file");
+  const [savedKind, setSavedKind] = useState("file");
+  const [problems, setProblems] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [snapshot, setSnapshot] = useState<string | null>(null);
+  const [grabbing, setGrabbing] = useState(false);
+
+  const load = useCallback(async () => {
+    const r = await api.get<ConfigResponse>("/api/config");
+    setSaved(r.config); setDraft(clone(r.config)); setKind(r.kind); setSavedKind(r.kind);
+  }, []);
+  useEffect(() => { load().catch((e) => toast.error(e.message)); }, [load]);
+
+  const dirty = useMemo(() => !!draft && !!saved && (JSON.stringify(draft) !== JSON.stringify(saved) || kind !== savedKind),
+    [draft, saved, kind, savedKind]);
+
+  // config.json changed elsewhere (the Live Monitor's video picker, a new run): reload when nothing is pending
+  const externalKey = `${live?.config?.path}|${live?.config?.run_id}`;
+  const lastExternal = useRef(externalKey);
+  useEffect(() => {
+    if (externalKey === lastExternal.current) return;
+    lastExternal.current = externalKey;
+    if (!dirty) load().catch(() => {});
+  }, [externalKey, dirty, load]);
+
+  // live validation
+  useEffect(() => {
+    if (!draft) return;
+    const t = window.setTimeout(() => {
+      api.post<{ problems: string[] }>("/api/config/validate", { config: draft, kind })
+        .then((r) => setProblems(r.problems)).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [draft, kind]);
+
+  const update = (fn: (c: Config) => void) => setDraft((d) => { if (!d) return d; const n = clone(d); fn(n); return n; });
+
+  /** Switch the source and load the settings saved for it, if any. */
+  const chooseSource = async (path: string, nextKind = kind) => {
+    if (!draft) return;
+    setSnapshot(null);
+    const loop = draft.source.loop;
+    try {
+      const r = await api.post<{ config: Config; found_settings: boolean; found_roi: boolean }>("/api/config/for-source", { path });
+      setDraft((d) => {
+        if (!d) return d;
+        const n = r.found_settings ? clone(r.config) : clone(d);
+        if (!r.found_settings && r.found_roi) n.roi = r.config.roi;
+        n.source = { mode: nextKind === "file" ? "file" : "live", path, loop };
+        n.run = d.run;
+        return n;
+      });
+      if (path && path !== saved?.source.path) {
+        if (r.found_settings) toast.success(`Loaded the road area and settings saved for ${fileName(path)}`);
+        else if (r.found_roi) toast.message(`Loaded the road area saved for ${fileName(path)}`);
+        else toast.warning("Nothing saved for this source yet. The current road area and settings are kept.");
+      }
+    } catch (e) { toast.error((e as Error).message); }
+  };
+
+  const changeKind = (k: string) => {
+    setKind(k);
+    setSnapshot(null);
+    if (isFileKind(k) && !isFileKind(kind)) {
+      const first = videos.data?.videos[0]?.path ?? "";
+      chooseSource(first, k);
+    } else if (!isFileKind(k)) {
+      update((c) => { c.source.path = ""; c.source.mode = "live"; });
+    } else {
+      update((c) => { c.source.mode = k === "file" ? "file" : "live"; });
+    }
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    setSaving(true);
+    try {
+      const r = await api.put<{ config: Config; kind: string }>("/api/config", { config: draft, kind });
+      setSaved(r.config); setDraft(clone(r.config)); setSavedKind(r.kind);
+      qc.invalidateQueries({ queryKey: ["videos"] });
+      toast.success("Settings saved", { description: "Stored for this source, used by the next run." });
+    } catch (e) { toast.error((e as Error).message); } finally { setSaving(false); }
+  };
+
+  const discard = () => { if (saved) { setDraft(clone(saved)); setKind(savedKind); setSnapshot(null); } };
+
+  const grab = async () => {
+    if (!draft) return;
+    setGrabbing(true);
+    try {
+      const r = await api.post<{ url: string }>("/api/sources/snapshot", { kind, path: draft.source.path, loop: draft.source.loop });
+      setSnapshot(r.url);
+    } catch (e) { toast.error((e as Error).message); } finally { setGrabbing(false); }
+  };
+
+  if (!draft || !saved || !schema.data) {
+    return <div className="grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]"><Skeleton className="h-[640px]" /><Skeleton className="h-[640px]" /></div>;
+  }
+
+  const path = draft.source.path;
+  const image = isFileKind(kind) ? (path ? `/api/sources/frame?path=${encodeURIComponent(path)}` : null) : snapshot;
+  const sourceProblems = problems.filter((p) => /file not found|url|webcam|youtube/i.test(p));
+  const otherProblems = problems.filter((p) => !sourceProblems.includes(p));
+
+  return (
+    <div className="space-y-5 pb-24">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+        <div className="space-y-5">
+          <Reveal>
+            <Card>
+              <CardHeader icon={<Clapperboard />} title="Source" description="Where the frames come from. Each source keeps its own road area and settings." />
+              <CardBody className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                  <div className="space-y-1.5">
+                    <FieldLabel>Source type</FieldLabel>
+                    <Select value={kind} onChange={changeKind}
+                      options={schema.data.sources.map((s) => ({ value: s.kind, label: s.label, description: s.hint }))} />
+                  </div>
+                  {isFileKind(kind) && (
+                    <div className="flex h-9 items-center gap-2.5 rounded-lg border bg-surface px-3">
+                      <Switch id="loop" checked={draft.source.loop} onChange={(v) => update((c) => { c.source.loop = v; })} />
+                      <label htmlFor="loop" className="text-[13px]">Loop video</label>
+                    </div>
+                  )}
+                </div>
+
+                {isFileKind(kind) ? (
+                  <VideoGallery videos={videos.data?.videos} loading={videos.isLoading} value={path} onChoose={(p) => chooseSource(p)} />
+                ) : (
+                  <LiveSource kind={kind} schema={schema.data} value={path} grabbing={grabbing}
+                    onChange={(v) => update((c) => { c.source.path = v; })} onCommit={(v) => chooseSource(v)} onGrab={grab}
+                    disabled={sourceProblems.length > 0 || !path} />
+                )}
+                <AnimatePresence>{sourceProblems.map((p) => <Banner key={p} tone="error">{p}</Banner>)}</AnimatePresence>
+              </CardBody>
+            </Card>
+          </Reveal>
+
+          <Reveal delay={0.06}>
+            <Card>
+              <CardHeader icon={<MapIcon />} title="Road area"
+                description="Click the corners of the road, in order. Leave out verges, the central reservation and anything that is not road." />
+              <CardBody>
+                <RoiEditor image={image} points={toPts(draft)} loading={isFileKind(kind) && !!path}
+                  error={isFileKind(kind) ? "Choose a video above." : "Press Grab snapshot to get a frame from the live source."}
+                  onChange={(pts) => update((c) => { c.roi = { x: pts.map((p) => p[0]), y: pts.map((p) => p[1]) }; })}
+                  onReset={() => update((c) => { c.roi = clone(saved.roi); })} />
+              </CardBody>
+            </Card>
+          </Reveal>
+        </div>
+
+        <Reveal delay={0.1}>
+          <Card className="overflow-hidden">
+            <CardHeader icon={<SlidersHorizontal />} title="Detection settings"
+              description="Grouped by pipeline stage. Hover the i for what each one does. A dot marks a change that is not saved yet." />
+            <div className="mt-4 border-t">
+              <Accordion defaultValue={["density"]}>
+                {schema.data.sections.map((sec) => {
+                  const changes = sec.params.filter((p) => JSON.stringify(draft[p.section]?.[p.key]) !== JSON.stringify(saved[p.section]?.[p.key])).length;
+                  return (
+                    <AccordionItem key={sec.key} value={sec.key} title={sec.title}
+                      meta={changes > 0 ? <Badge tone="brand">{changes} changed</Badge> : <span className="text-xs text-muted-foreground">{sec.params.length}</span>}>
+                      <div className="divide-y divide-border/70">
+                        {sec.params.map((p) => (
+                          <ParamField key={p.key} param={p} value={draft[p.section]?.[p.key]} saved={saved[p.section]?.[p.key]}
+                            onChange={(v) => update((c) => { c[p.section][p.key] = v; })} />
+                        ))}
+                      </div>
+                    </AccordionItem>
+                  );
+                })}
+              </Accordion>
+            </div>
+          </Card>
+        </Reveal>
+      </div>
+
+      <SaveBar show={dirty} problems={otherProblems.concat(sourceProblems)} saving={saving} onSave={save} onDiscard={discard} />
+    </div>
+  );
+}
+
+/* ================================================== video gallery */
+function VideoGallery({ videos, loading, value, onChoose }: {
+  videos?: Video[]; loading: boolean; value: string; onChoose: (p: string) => void;
+}) {
+  const [other, setOther] = useState("");
+  if (loading) return <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="aspect-[4/3]" />)}</div>;
+  const list = videos ?? [];
+  const known = list.some((v) => v.path === value);
+  return (
+    <div className="space-y-3">
+      {list.length === 0 ? (
+        <EmptyState icon={<FolderOpen />} title="No videos yet" className="rounded-xl border border-dashed py-10">
+          Copy traffic videos into <span className="font-mono text-foreground">data/videos</span> and they appear here.
+        </EmptyState>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {list.map((v, i) => {
+            const active = v.path === value;
+            return (
+              <motion.button key={v.path} type="button" onClick={() => onChoose(v.path)}
+                initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}
+                whileHover={{ y: -2 }}
+                className={cn("group relative overflow-hidden rounded-xl border text-left transition-[border-color,box-shadow]",
+                  active ? "border-primary/60 shadow-[0_0_0_3px_color-mix(in_oklch,var(--primary)_20%,transparent)]" : "hover:border-border-strong")}>
+                <div className="relative aspect-video bg-black">
+                  <img src={`/api/sources/frame?path=${encodeURIComponent(v.path)}&max_width=480`} alt="" loading="lazy"
+                    className="absolute inset-0 size-full object-cover opacity-90 transition-transform duration-500 group-hover:scale-[1.03]" />
+                  {v.duration_s && <span className="absolute bottom-2 right-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[11px] text-white">{fmtTime(v.duration_s)}</span>}
+                  <span className={cn("absolute right-2 top-2 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium backdrop-blur-md",
+                    v.has_settings ? "bg-low/85 text-white" : "bg-black/60 text-white/85")}>
+                    {v.has_settings ? "Settings saved" : "New"}
+                  </span>
+                  <AnimatePresence>
+                    {active && (
+                      <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} exit={{ scale: 0 }}
+                        className="absolute left-2 top-2 grid size-6 place-items-center rounded-full bg-primary text-white shadow-lg">
+                        <Check className="size-3.5" strokeWidth={3} />
+                      </motion.span>
+                    )}
+                  </AnimatePresence>
+                </div>
+                <div className="space-y-1 px-3 py-2.5">
+                  <div className="truncate text-[13px] font-medium" title={v.name}>{v.name}</div>
+                  <div className="truncate text-[11.5px] text-muted-foreground">
+                    {[v.width ? `${v.width}x${v.height}` : null, v.fps ? `${Math.round(v.fps)} fps` : null, `${v.size_mb} MB`].filter(Boolean).join("  ·  ")}
+                  </div>
+                </div>
+              </motion.button>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex items-center gap-2">
+        <Input placeholder={known || !value ? "Or a path to another video file" : value} value={other} onChange={(e) => setOther(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && other.trim()) onChoose(other.trim()); }} />
+        <Button variant="secondary" disabled={!other.trim()} onClick={() => onChoose(other.trim())}><FolderOpen /> Use</Button>
+      </div>
+    </div>
+  );
+}
+
+/* ===================================================== live source */
+function LiveSource({ kind, schema, value, grabbing, disabled, onChange, onCommit, onGrab }: {
+  kind: string; schema: Schema; value: string; grabbing: boolean; disabled: boolean;
+  onChange: (v: string) => void; onCommit: (v: string) => void; onGrab: () => void;
+}) {
+  const info = schema.sources.find((s) => s.kind === kind);
+  const webcam = kind === "webcam";
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+        <div className="space-y-1.5">
+          <FieldLabel hint={info?.hint}>{webcam ? "Webcam index" : "Stream URL"}</FieldLabel>
+          <div className="relative">
+            {webcam ? <Camera className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              : <Link2 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />}
+            <Input className="pl-9 font-mono text-[13px]" value={value} placeholder={webcam ? "0" : info?.placeholder}
+              type={kind === "rtsp" ? "password" : "text"} inputMode={webcam ? "numeric" : undefined}
+              onChange={(e) => onChange(e.target.value.trim())} onBlur={(e) => onCommit(e.target.value.trim())} />
+          </div>
+        </div>
+        <Button variant="primary" onClick={onGrab} loading={grabbing} disabled={disabled}>
+          {!grabbing && <Radio />} Grab snapshot
+        </Button>
+      </div>
+      <p className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+        {grabbing ? <><Loader2 className="size-3.5 animate-spin" /> Connecting to the source (up to 10 s)...</>
+          : <><VideoIcon className="size-3.5" /> The URL is stored only in shared/config.json, never in logs or archives.</>}
+      </p>
+    </div>
+  );
+}
+
+/* ======================================================== save bar */
+function SaveBar({ show, problems, saving, onSave, onDiscard }: {
+  show: boolean; problems: string[]; saving: boolean; onSave: () => void; onDiscard: () => void;
+}) {
+  return (
+    <AnimatePresence>
+      {show && (
+        <motion.div initial={{ y: 80, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 80, opacity: 0 }}
+          transition={{ type: "spring", stiffness: 320, damping: 30 }}
+          className="fixed bottom-5 left-1/2 z-40 w-[min(760px,calc(100vw-2rem))] -translate-x-1/2">
+          <div className="glass flex items-center gap-4 rounded-2xl border border-border-strong px-4 py-3 shadow-[0_20px_50px_-12px_rgb(0_0_0/0.5)]">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13.5px] font-medium">Unsaved changes</div>
+              <div className={cn("truncate text-[12.5px]", problems.length ? "text-high" : "text-muted-foreground")} title={problems.join("\n")}>
+                {problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"}: ${problems[0]}` : "Saved settings apply to this source and the next run."}
+              </div>
+            </div>
+            <Button variant="ghost" onClick={onDiscard} disabled={saving}><Undo /> Discard</Button>
+            <Button variant="primary" onClick={onSave} loading={saving} disabled={problems.length > 0}><Save /> Save</Button>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

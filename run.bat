@@ -1,5 +1,7 @@
 @echo off
-rem Creates the virtual environment if needed, installs dependencies, starts Streamlit (SPEC section 3).
+rem Creates the virtual environment if needed, installs dependencies and starts
+rem the web app (FastAPI server + the React UI in web/dist) at http://localhost:8000.
+rem The older Streamlit UI is still available through run_streamlit.bat.
 setlocal
 cd /d "%~dp0"
 
@@ -21,9 +23,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist "frontend\app.py" (
-    echo frontend\app.py does not exist yet. It is built in milestone M4.
+if not exist "web\dist\index.html" (
+    echo The web frontend is not built. With Node.js installed, run:  cd web ^&^& npm install ^&^& npm run build
     exit /b 1
 )
 
-streamlit run frontend\app.py
+python -m server

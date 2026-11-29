@@ -4,8 +4,9 @@ A fixed camera looks along a road. For every frame the app measures **road occup
 the share of the marked road area covered by moving vehicles, and labels the traffic
 **LOW**, **MEDIUM** or **HIGH**. It works on recorded video and on live streams
 (including a phone used as an IP camera). All image processing is in MATLAB (Image
-Processing Toolbox only); the user interface is a Python + Streamlit web app. The full
-specification is [docs/SPEC.md](docs/SPEC.md).
+Processing Toolbox only). The user interface is a web app: a React frontend served by a
+small Python (FastAPI) server on this computer. The full specification is
+[docs/SPEC.md](docs/SPEC.md).
 
 ![Live Monitor](docs/screenshots/live_monitor.png)
 
@@ -60,25 +61,33 @@ without the camera moving (SPEC section 8).
 Double-click **`run.bat`** in the project folder. The first time, it creates a Python
 virtual environment in `.venv` and installs the packages from `requirements.txt`, which
 takes a few minutes; later starts take seconds. The app then opens in your browser at
-<http://localhost:8501>. Keep the `run.bat` window open while you use the app; closing
-it stops the app.
+<http://localhost:8000>. Keep the `run.bat` window open while you use the app; closing
+it stops the app. Node.js is not needed: the built website is part of the repository
+(`web/dist`).
 
 Starting by hand instead:
 
 ```
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\streamlit run frontend/app.py
+.venv\Scripts\python -m server
 ```
+
+(`--port 8001` picks another port, `--no-browser` skips opening the browser.) The
+original Streamlit interface still works through `run_streamlit.bat`
+(<http://localhost:8501>); run one or the other, not both at once.
 
 ### 6. First run
 
 1. **Setup**: choose **Video file** and your video. Click the corners of the road area
    on the frame, in order (at least 3 points; the polygon closes by itself). Leave out
-   areas that are not road, such as verges, a central reservation or a lamp post. The
-   parameters below are grouped by pipeline stage, and each has a help tooltip; the
-   defaults are a reasonable start. Press **Save**. Each video keeps its own road area
-   and settings.
+   areas that are not road, such as verges, a central reservation or a lamp post. Drag
+   a corner to move it, click the **+** between two corners to insert one, double-click
+   a corner to delete it, and press Ctrl+Z to undo. The detection settings on the right
+   are grouped by pipeline stage, and each has a help tooltip; the defaults are a
+   reasonable start. A bar with **Save** appears as soon as something changes; problems
+   (for example fewer than 3 corners) are listed there and block saving. Each video
+   keeps its own road area and settings.
 
    ![Setup](docs/screenshots/setup.png)
 
@@ -88,13 +97,14 @@ python -m venv .venv
    background model, the foreground mask and the preprocessed frame, the
    LOW / MEDIUM / HIGH label, occupancy, FPS, and a chart of the last few minutes
    against the two thresholds. **Stop** ends the run; **Recalibrate** relearns the
-   background (for example after the light changes). The **Video** picker above the
+   background (for example after the light changes). The video picker next to the
    buttons switches video quickly.
 
    While a video file runs you can move around in it, and every panel, number and the
-   chart follow, because the controls drive MATLAB itself:
+   chart follow, because the player controls on the frame drive MATLAB itself:
    - **Pause / Resume**: processing stops on the current frame and continues from it.
-   - **-10 s / +10 s** and **Jump to** (drag the slider and let go): jump in the video.
+   - **Back 10 s / Forward 10 s** and the position bar (click or drag, the time shows
+     while you hover): jump in the video.
      The label's smoothing restarts at the new position; a jump longer than a minute
      (Setup > Background model > "Rebuild after a jump longer than") first relearns the
      background, about 25 s of video, because the light may have changed. A jump while
@@ -117,7 +127,8 @@ python -m venv .venv
    accuracy, per-class precision and recall, a confusion matrix, and a threshold sweep
    showing which LOW / HIGH thresholds fit the labels best. Its **Ablation** tab runs
    the same clip with each processing stage switched off, for the comparison table in
-   SPEC section 10.
+   SPEC section 10. (The screenshot uses synthetic labels made from the clip's own
+   predictions with every seventh window changed, only to show the page.)
 
    ![Evaluation](docs/screenshots/evaluation.png)
 
@@ -153,6 +164,7 @@ the same live path in real time, so live mode can be shown without any network.
 
 | Problem | What to do |
 |---|---|
+| The browser shows `{"detail":"The web frontend is not built yet..."}` | `web/dist` is missing (for example after deleting it). With Node.js installed: `cd web`, `npm install`, `npm run build`. |
 | "MATLAB was not found" | Set `matlab_exe` in `frontend/settings.toml` (step 3). |
 | The Live Monitor stays on "starting" for a long time | The first MATLAB start after booting can take up to a minute. If the run fails, the page shows MATLAB's last error lines. |
 | "Backend not responding" | MATLAB has not written its status for over 5 s, usually because the computer is overloaded. Stop and start again. |
@@ -161,7 +173,7 @@ the same live path in real time, so live mode can be shown without any network.
 | The Pause / jump buttons do nothing | The backend was started before this feature existed: press **Stop**, then **Start**. Jumping only works for video files. |
 | The phone stream does not connect | Same network? Does `http://<phone-ip>:8080` open in the laptop's browser? Try the phone's hotspot instead of public Wi-Fi. Allow Python through the Windows firewall if asked. |
 | A banner about processes from an earlier session | The app was closed while MATLAB or the grabber was still running. **Keep watching** takes them over; **Stop them** ends them. |
-| The browser shows "This site can't be reached" | `run.bat` is not running or stopped with an error (read its window), or port 8501 is used by another Streamlit app. |
+| The browser shows "This site can't be reached" | `run.bat` is not running or stopped with an error (read its window), or port 8000 is used by another program (start with `python -m server --port 8001`). |
 
 ## Using the app
 
@@ -221,14 +233,16 @@ on tuning clips with the sweep, then report accuracy on different test clips.
 MATLAB is found through `frontend/settings.toml` (`matlab_exe`), then `matlab` on
 PATH, then `C:\Program Files\MATLAB\R*\bin\matlab.exe`.
 
-The app only accepts connections from this computer (`.streamlit/config.toml`,
-`server.address = "localhost"`), because it can start and stop MATLAB and shows
-stream URLs. Change it to `"0.0.0.0"` only if you want to open it from another device.
+The app only accepts connections from this computer (the web server binds to
+127.0.0.1; the Streamlit UI has `server.address = "localhost"` in
+`.streamlit/config.toml`), because it can start and stop MATLAB and shows stream URLs.
 
-Frontend tests (Python standard library `unittest` and Streamlit's `AppTest`; they use
-a temporary folder, never the real `shared/`):
+Web server tests and the tests of the shared Python logic and the Streamlit UI (Python
+standard library `unittest`, FastAPI's TestClient and Streamlit's `AppTest`; they use a
+temporary folder, never the real `shared/`):
 
 ```
+.venv\Scripts\python -m unittest discover -s server/tests -t .
 .venv\Scripts\python -m unittest discover -s frontend/tests -t .
 ```
 
@@ -301,6 +315,41 @@ clip. The SPEC section 10 unit tests are:
 | Rectangles of known area give occupancy within 1% | `test_occupancy/testRectanglesThroughPipelineWithinOnePercent` |
 | Hysteresis and dwell behave as specified | `test_classify` (first label, hysteresis, dwell tests) |
 | Background stops absorbing a stationary rectangle when `occS > slow_above_occ` | `test_bg/testStationaryVehicleAbsorbedSlowerInJam` |
+
+## Web app architecture
+
+```
+browser  <-- REST + WebSocket -->  server/ (FastAPI, Python)  <-- files in shared/ -->  backend/ (MATLAB)
+  web/ (React)                       reuses frontend/lib                               unchanged
+```
+
+- **`server/`** is a thin FastAPI layer over the Python code the Streamlit UI used
+  (`frontend/lib`: config rules, the file contract, process management, metrics), so
+  both behave the same. MATLAB and the files in `shared/` are exactly as in SPEC
+  section 4 plus the documented extensions. It listens on 127.0.0.1 only.
+- **One reader of MATLAB's files.** A background task (`server/live.py`) polls
+  `status.json`, the four JPEGs, `history.csv` and `ingest_status.json`, keeps the
+  newest of each in memory and pushes changes to every open browser tab over a
+  WebSocket (`/api/live`). Browsers never read the files, so more tabs do not add file
+  reads (Windows cannot replace a file while it is being read).
+- **REST endpoints** (`server/api.py`, documented at <http://localhost:8000/api/docs>):
+  run control (`/api/run/start`, `stop`, `recalibrate`, `pause`, `resume`, `seek`,
+  `overlay`), Setup (`/api/schema`, `/api/config`, `/api/config/validate`,
+  `/api/config/for-source`, `/api/videos`, `/api/sources/frame`, `/api/sources/snapshot`),
+  runs (`/api/runs`, CSV download), evaluation (`/api/evaluate`, `/api/jobs/evaluation`,
+  `/api/jobs/ablation`, `/api/ablations`).
+- **`web/`** is React 19 + TypeScript, built with Vite: Tailwind CSS 4 with
+  Radix UI primitives (accessible selects, sliders, tabs, tooltips), Motion for
+  animation, Recharts for charts, TanStack Query for data fetching, Lucide icons, the
+  Geist typeface (bundled, no internet needed). Dark theme by default, light theme in
+  the sidebar.
+- **Changing the frontend** needs Node.js: `cd web`, `npm install`, then `npm run dev`
+  (a development server on <http://localhost:5173> that forwards `/api` to the Python
+  server, which must be running) or `npm run build` (writes `web/dist`, which the
+  Python server serves). `web/dist` is committed so that running the app needs only
+  Python.
+- **Tests:** `.venv\Scripts\python -m unittest discover -s server/tests -t .` runs the
+  API tests (FastAPI's TestClient on a temporary project root, no MATLAB).
 
 ## Implementation notes
 

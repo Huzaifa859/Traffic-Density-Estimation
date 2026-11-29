@@ -1,0 +1,4 @@
+node_modules/
+*.local
+# web/dist is committed on purpose: the Python server serves it, so running
+# the app needs only Python (Node is needed only to change the frontend).

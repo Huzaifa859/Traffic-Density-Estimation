@@ -6,3 +6,8 @@ pandas
 pillow
 numpy
 scikit-learn
+# web app (server/ + web/)
+fastapi>=0.115
+uvicorn>=0.30
+# tests only (FastAPI's TestClient)
+httpx
