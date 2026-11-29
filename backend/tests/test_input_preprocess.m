@@ -77,7 +77,7 @@ end
 function testEmptyObjectGivesSpecDefaults(tc)
 cfg = loadConfig(writeJson(tc, '{}'));
 tc.verifyEqual(cfg.source.mode, 'file');
-tc.verifyEqual(cfg.source.path, 'data/videos/clip1.mp4');
+tc.verifyEqual(cfg.source.path, 'data/videos/Road traffic video for object recognition.mp4');
 tc.verifyTrue(cfg.source.loop);
 tc.verifyEqual(cfg.roi.x, [0.10; 0.90; 0.80; 0.20]);
 tc.verifyEqual(cfg.roi.y, [0.50; 0.50; 0.95; 0.95]);
@@ -90,8 +90,9 @@ tc.verifyEqual(cfg.output.jpeg_quality, 85);
 end
 
 function testSpecExampleEqualsDefaults(tc)
-% The full example from SPEC 4.1 must decode to exactly the defaults.
-spec = ['{"source":{"mode":"file","path":"data/videos/clip1.mp4","loop":true},' ...
+% The full example from SPEC 4.1 must decode to exactly the defaults (with the
+% default video, which replaced the SPEC's removed clip1.mp4).
+spec = ['{"source":{"mode":"file","path":"data/videos/Road traffic video for object recognition.mp4","loop":true},' ...
     '"roi":{"x":[0.10,0.90,0.80,0.20],"y":[0.50,0.50,0.95,0.95]},' ...
     '"proc":{"width":640,"frame_step":2},' ...
     '"preprocess":{"median_k":3,"contrast":"adapthisteq","blur_sigma":0},' ...
@@ -145,6 +146,9 @@ cases = {
     '{"background":{"alpha":0.001,"alpha_slow":0.01}}', 'traffic:config:badValue',  'background.alpha_slow'
     '{"background":{"alpha":0.01,"alpha_fg":0.02}}', 'traffic:config:badValue',     'background.alpha_fg'
     '{"background":{"alpha_fg":-0.001}}',            'traffic:config:outOfRange',   'background.alpha_fg'
+    '{"foreground":{"hysteresis_threshold":1}}',     'traffic:config:badType',      'foreground.hysteresis_threshold'
+    '{"morphology":{"reconstruct_open":"yes"}}',     'traffic:config:badType',      'morphology.reconstruct_open'
+    '{"foreground":{"hysteresis_max_px":2.5}}',      'traffic:config:badValue',     'foreground.hysteresis_max_px'
     '{"foreground":{"shadow_v_lo":0.9,"shadow_v_hi":0.5}}', 'traffic:config:badValue', 'foreground.shadow_v_lo'
     '{"blobs":{"connectivity":6}}',                  'traffic:config:badValue',     'blobs.connectivity'
     '{"output":{"jpeg_quality":101}}',               'traffic:config:outOfRange',   'output.jpeg_quality'

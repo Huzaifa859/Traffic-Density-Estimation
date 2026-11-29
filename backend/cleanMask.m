@@ -9,6 +9,13 @@ function fg = cleanMask(fg, cfg, roi, state)
 %     4. fg & roi                     nothing outside the road area remains
 %   A radius of 0 skips that step.
 %
+%   Extension (README, off by default): cfg.morphology.reconstruct_open =
+%   true makes step 1 an opening by reconstruction,
+%     fg = imreconstruct(imopen(fg, se), fg)
+%   which still removes every component the disk does not fit into, but
+%   gives each surviving component back its full original shape instead
+%   of trimming its edges.
+%
 %   The SPEC signature is cleanMask(fg, cfg). roi and state were added
 %   because the SPEC also requires the ROI intersection and strel objects
 %   created once (in initState) rather than per frame; see README.
@@ -20,7 +27,12 @@ function fg = cleanMask(fg, cfg, roi, state)
 checkInputs(fg, cfg, roi, state);
 
 if ~isempty(state.se.open)
-    fg = imopen(fg, state.se.open);
+    opened = imopen(fg, state.se.open);
+    if cfg.morphology.reconstruct_open
+        fg = imreconstruct(opened, fg);
+    else
+        fg = opened;
+    end
 end
 if ~isempty(state.se.close)
     fg = imclose(fg, state.se.close);

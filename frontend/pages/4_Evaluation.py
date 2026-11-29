@@ -112,7 +112,7 @@ gt_mode = st.radio("Labels", ["From data/groundtruth", "Upload a CSV"], horizont
 gt, gt_problems, gt_name = None, [], ""
 if gt_mode == "From data/groundtruth":
     if not gt_files:
-        st.info("No CSV files in data/groundtruth yet. Name them after the clip, e.g. clip1.csv.")
+        st.info("No CSV files in data/groundtruth yet. Name them after the clip, e.g. motorway.csv for motorway.mp4.")
     else:
         stems = [p.stem for p in gt_files]
         default = stems.index(clip_stem) if clip_stem in stems else 0

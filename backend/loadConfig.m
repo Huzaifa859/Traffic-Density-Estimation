@@ -40,19 +40,25 @@ end
 
 % -------------------------------------------------------------------------
 function d = defaultConfig()
-% Defaults exactly as listed in docs/SPEC.md section 4.1.
-d.source     = struct('mode', 'file', 'path', 'data/videos/clip1.mp4', 'loop', true);
+% Defaults as listed in docs/SPEC.md section 4.1, except the default video:
+% the SPEC's data/videos/clip1.mp4 was removed from the project (README).
+d.source     = struct('mode', 'file', 'path', 'data/videos/Road traffic video for object recognition.mp4', 'loop', true);
 d.roi        = struct('x', [0.10; 0.90; 0.80; 0.20], 'y', [0.50; 0.50; 0.95; 0.95]);
 d.proc       = struct('width', 640, 'frame_step', 2);
-d.preprocess = struct('median_k', 3, 'contrast', 'adapthisteq', 'blur_sigma', 0);
+d.preprocess = struct('median_k', 3, 'contrast', 'adapthisteq', 'blur_sigma', 0, ...
+    'stabilize', false, ...           % extension (README); false = SPEC behaviour
+    'stabilize_max_px', 8);           % largest shift the extension corrects
 d.background = struct('bootstrap_frames', 50, 'bootstrap_interval_s', 0.5, ...
     'alpha', 0.01, 'alpha_slow', 0.002, 'slow_above_occ', 40, ...
     'reset_roi_frac', 0.8, 'reset_after_s', 2, ...
     'alpha_fg', 0);   % extension beyond SPEC 4.1 (see README); 0 = SPEC behaviour
 d.foreground = struct('thresh_floor', 25, 'use_otsu', true, ...
     'shadow_suppression', true, 'shadow_v_lo', 0.4, 'shadow_v_hi', 0.95, ...
-    'shadow_hs_tol', 0.1);
-d.morphology = struct('open_radius', 2, 'close_radius', 5, 'fill_holes', true);
+    'shadow_hs_tol', 0.1, ...
+    'hysteresis_threshold', false, ...   % extension (README); false = SPEC behaviour
+    'hysteresis_max_px', 4);             % growth limit for the extension; 0 = unlimited
+d.morphology = struct('open_radius', 2, 'close_radius', 5, 'fill_holes', true, ...
+    'reconstruct_open', false);       % extension (README); false = SPEC behaviour
 d.blobs      = struct('min_area_frac', 0.002, 'connectivity', 8);
 d.density    = struct('low_max', 15, 'high_min', 30, 'hysteresis', 3, ...
     'min_dwell_s', 3, 'smooth_window_s', 5);
@@ -124,6 +130,8 @@ end
 cfg.preprocess.contrast = strField(cfg, 'preprocess.contrast', ...
     {'none', 'imadjust_fixed', 'adapthisteq', 'histeq'});
 numField(cfg, 'preprocess.blur_sigma', 'min', 0);
+boolField(cfg, 'preprocess.stabilize');
+numField(cfg, 'preprocess.stabilize_max_px', 'integer', true, 'min', 1, 'max', 100);
 
 % background
 numField(cfg, 'background.bootstrap_frames', 'integer', true, 'min', 1);
@@ -147,6 +155,8 @@ numField(cfg, 'background.reset_after_s', 'min', 0);
 numField(cfg, 'foreground.thresh_floor', 'min', 0, 'max', 255);
 boolField(cfg, 'foreground.use_otsu');
 boolField(cfg, 'foreground.shadow_suppression');
+boolField(cfg, 'foreground.hysteresis_threshold');
+numField(cfg, 'foreground.hysteresis_max_px', 'integer', true, 'min', 0, 'max', 100);
 lo = numField(cfg, 'foreground.shadow_v_lo', 'min', 0, 'max', 1);
 hi = numField(cfg, 'foreground.shadow_v_hi', 'min', 0, 'max', 1);
 if lo >= hi
@@ -159,6 +169,7 @@ numField(cfg, 'foreground.shadow_hs_tol', 'min', 0, 'max', 1);
 numField(cfg, 'morphology.open_radius', 'integer', true, 'min', 0);
 numField(cfg, 'morphology.close_radius', 'integer', true, 'min', 0);
 boolField(cfg, 'morphology.fill_holes');
+boolField(cfg, 'morphology.reconstruct_open');
 
 % blobs
 numField(cfg, 'blobs.min_area_frac', 'min', 0, 'max', 1, 'maxOpen', true);

@@ -19,7 +19,11 @@ class DefaultsTest(unittest.TestCase):
     def test_defaults_match_spec_4_1(self):
         # backend/tests checks the MATLAB defaults against the same example.
         # Documented extensions are the only additions, with SPEC-neutral defaults.
+        # The one deliberate change is the default video: the SPEC's clip1.mp4 was
+        # removed from the project (README).
         expected = spec_example()
+        self.assertEqual(expected["source"]["path"], "data/videos/clip1.mp4")
+        expected["source"]["path"] = "data/videos/Road traffic video for object recognition.mp4"
         for (section, key), value in C.EXTENSIONS.items():
             self.assertNotIn(key, expected[section], "an extension must not shadow a SPEC key")
             expected[section][key] = value
@@ -135,9 +139,50 @@ class SaveLoadTest(unittest.TestCase):
 class RoiPerVideoTest(unittest.TestCase):
     def setUp(self):
         C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+        C.VIDEO_SETTINGS_PATH.unlink(missing_ok=True)
 
     def tearDown(self):
         C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+        C.VIDEO_SETTINGS_PATH.unlink(missing_ok=True)
+
+    def test_settings_follow_the_video(self):
+        a = C.defaults()
+        a["source"]["path"] = "data/videos/a.mp4"
+        a["density"].update(low_max=6.0, high_min=14.0)
+        a["foreground"]["hysteresis_threshold"] = True
+        C.save(a, TEST_ROOT / "shared" / "cfg_s.json", remember=True)
+        b, _ = C.switch_video(a, "data/videos/b.mp4")
+        b["density"].update(low_max=10.0, high_min=20.0)
+        b["foreground"]["hysteresis_threshold"] = False
+        b["roi"] = {"x": [0.2, 0.8, 0.5], "y": [0.3, 0.3, 0.9]}
+        C.save(b, TEST_ROOT / "shared" / "cfg_s.json", remember=True)
+        back, found = C.switch_video(b, "data/videos/a.mp4")
+        self.assertTrue(found)
+        self.assertEqual((back["density"]["low_max"], back["density"]["high_min"]), (6.0, 14.0))
+        self.assertTrue(back["foreground"]["hysteresis_threshold"])
+        self.assertEqual(back["roi"], a["roi"])
+        again, _ = C.switch_video(back, "data/videos/b.mp4")
+        self.assertEqual(again["density"]["low_max"], 10.0)
+        self.assertFalse(again["foreground"]["hysteresis_threshold"])
+        self.assertEqual(again["roi"]["x"], [0.2, 0.8, 0.5])
+        (TEST_ROOT / "shared" / "cfg_s.json").unlink(missing_ok=True)
+
+    def test_unknown_or_missing_keys_in_saved_settings(self):
+        import json as _json
+        C.VIDEO_SETTINGS_PATH.write_text(_json.dumps({"data/videos/old.mp4": {
+            "density": {"low_max": 9, "bogus": 1}, "nonsense": {}}}), encoding="utf-8")
+        s = C.settings_for("data/videos/old.mp4")
+        self.assertEqual(s, {"density": {"low_max": 9}})
+        cfg, found = C.switch_video(C.defaults(), "data/videos/old.mp4")
+        self.assertEqual(cfg["density"]["low_max"], 9)
+        self.assertEqual(cfg["density"]["high_min"], 30, "missing keys keep the current value")
+        self.assertFalse(found, "no road area saved for it")
+
+    def test_legacy_roi_presets_still_read(self):
+        import json as _json
+        C.ROI_PRESETS_PATH.write_text(_json.dumps({"data/videos/c.mp4": {"x": [0, 1, 0.5], "y": [0, 0, 1]}}),
+                                      encoding="utf-8")
+        self.assertEqual(C.roi_for("data/videos/c.mp4"), {"x": [0, 1, 0.5], "y": [0, 0, 1]})
 
     def test_remember_and_switch(self):
         cfg = C.defaults()

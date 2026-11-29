@@ -128,6 +128,56 @@ tc.verifyGreaterThan(info.T, 25);
 tc.verifyEqual(nnz(fg), 30 * 60);
 end
 
+function testHysteresisThresholdGrowsWeakParts(tc)
+% Extension: a bright vehicle pushes Otsu's threshold high, so a dark
+% vehicle on dark asphalt only passes where it is strongest. With
+% hysteresis_threshold its weaker body, connected to that strong part, is
+% kept; an isolated weak patch (noise) is not.
+h = 80; w = 100;
+road = colorImage(h, w, [60 60 60]);
+frame = road;
+frame(5:30, 5:40, :) = 250;                 % bright vehicle: diff 190 -> Otsu goes high
+frame(45:70, 10:40, :) = 95;                % dark vehicle body: diff 35
+frame(55:60, 20:30, :) = 160;               % its bright part (lights / windscreen): diff 100
+frame(45:55, 70:90, :) = 95;                % isolated weak patch, same diff 35, no strong part
+[g, rgb] = asFrame(frame);
+bg = bgFromImage(road);
+roi = true(h, w);
+cfg = makeCfg(tc, struct('shadow_suppression', false));
+tc.verifyFalse(cfg.foreground.hysteresis_threshold, 'off by default');
+[plain, info] = detectForeground(g, rgb, bg, roi, cfg);
+tc.verifyGreaterThan(info.T, 35, 'Otsu threshold above the dark body');
+tc.verifyFalse(any(plain(45:54, 10:40), 'all'), 'SPEC: the dark body is missed');
+cfg.foreground.hysteresis_threshold = true;
+cfg.foreground.hysteresis_max_px = 0;          % unlimited for this case
+grown = detectForeground(g, rgb, bg, roi, cfg);
+tc.verifyTrue(all(grown(45:70, 10:40), 'all'), 'whole dark vehicle recovered');
+tc.verifyFalse(any(grown(45:55, 70:90), 'all'), 'isolated weak patch stays out');
+tc.verifyTrue(all(grown(5:30, 5:40), 'all'));
+end
+
+function testHysteresisGrowthLimit(tc)
+% hysteresis_max_px bounds how far growth reaches from the strong part.
+h = 40; w = 80;
+road = colorImage(h, w, [60 60 60]);
+frame = road;
+frame(5:15, 5:20, :) = 250;                 % strong seed (also pushes Otsu up)
+frame(18:22, 5:75, :) = 95;                 % long weak band, diff 35
+frame(16:17, 5:20, :) = 95;                 % links the seed to the band
+[g, rgb] = asFrame(frame);
+bg = bgFromImage(road);
+roi = true(h, w);
+cfg = makeCfg(tc, struct('shadow_suppression', false, 'hysteresis_threshold', true));
+tc.verifyEqual(cfg.foreground.hysteresis_max_px, 4, 'default limit');
+cfg.foreground.hysteresis_max_px = 0;
+unlimited = detectForeground(g, rgb, bg, roi, cfg);
+tc.verifyTrue(all(unlimited(18:22, 5:75), 'all'), 'no limit: the whole band floods in');
+cfg.foreground.hysteresis_max_px = 4;
+limited = detectForeground(g, rgb, bg, roi, cfg);
+tc.verifyTrue(all(limited(16:19, 5:20), 'all'), 'pixels next to the seed are added');
+tc.verifyFalse(any(limited(18:22, 40:75), 'all'), 'growth stops about 4 px away');
+end
+
 % ===================================================== 9-10. shadows
 function [g, rgb, bg, vehicle, shadowArea, dark] = shadowScene()
 % Slightly warm road, a red vehicle, its cast shadow (same color, 60% as

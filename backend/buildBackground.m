@@ -4,6 +4,8 @@ function [bg, src] = buildBackground(src, cfg, roi, onProgress)
 %   cfg.background.bootstrap_frames frames spaced
 %   cfg.background.bootstrap_interval_s apart, preprocesses each with
 %   preprocess(), and takes the per-pixel median (docs/SPEC.md section 5).
+%   With preprocess.stabilize on, every sample is first aligned to the
+%   first one (stabilizeFrame), so camera shake does not blur the median.
 %   Spacing the samples in time means a vehicle covers any given pixel in
 %   only a few samples, so the median recovers the empty road.
 %
@@ -71,6 +73,11 @@ for i = 1:n
         break
     end
     [g, rgb] = preprocess(frame, cfg);
+    if i == 1
+        ref = struct('gray', single(g), 'rgb', single(rgb));
+    else
+        [g, rgb] = stabilizeFrame(g, rgb, ref, cfg);   % no-op unless preprocess.stabilize
+    end
     if i == 1
         if ~isequal(size(g), size(roi))
             error('traffic:background:sizeMismatch', ...

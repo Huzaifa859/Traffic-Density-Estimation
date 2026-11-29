@@ -20,6 +20,8 @@ function state = initState(cfg, roi)
 %     bg.resetCount      number of completed recalibrations
 %     bg.lastReset       reason of the last recalibration ('', 'manual', 'auto')
 %     bg.lastAlpha       learning rate used in the last update
+%     stab.movedSince    time (s) the camera shift first went above
+%                        preprocess.stabilize_max_px, NaN when below
 %     occ.enabled        perspective.enabled the weights were built for
 %     occ.farWeight      perspective.far_weight the weights were built for
 %     occ.weights        H-by-W row weights (single), [] when disabled:
@@ -53,6 +55,8 @@ state.bg = struct( ...
     'resetCount', 0, ...
     'lastReset', '', ...
     'lastAlpha', NaN);
+
+state.stab = struct('movedSince', NaN);
 
 state.occ.enabled = cfg.perspective.enabled;
 state.occ.farWeight = cfg.perspective.far_weight;

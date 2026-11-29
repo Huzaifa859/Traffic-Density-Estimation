@@ -71,6 +71,18 @@ class SetupPageTest(unittest.TestCase):
         self.assertEqual(len(at.session_state["roi_pts"]), 4, "ROI back to the saved one")
         self.assertTrue([b for b in at.button if b.label == "Save"][0].disabled)
 
+    def test_reloads_when_config_changed_elsewhere(self):
+        at = AppTest.from_file(SETUP, default_timeout=30).run()
+        self.assertEqual(at.slider(key="param_density_low_max").value, 15.0)
+        changed = C.load()[0]
+        changed["density"]["low_max"] = 6.0
+        C.save(changed)                                  # e.g. the Live Monitor's video picker
+        at.run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertEqual(at.slider(key="param_density_low_max").value, 6.0, "fresh value, not the stale one")
+        self.assertTrue(any("changed elsewhere" in i.value for i in at.info))
+        self.assertTrue([b for b in at.button if b.label == "Save"][0].disabled, "nothing stale to save back")
+
     def test_live_source_inputs(self):
         at = AppTest.from_file(SETUP, default_timeout=30).run()
         at.selectbox[0].set_value("Phone IP camera (IP Webcam app)").run()
@@ -165,7 +177,7 @@ class MonitorPageTest(unittest.TestCase):
         videos = TEST_ROOT / "data" / "videos"
         write_video(videos / "first.mp4")
         write_video(videos / "second clip.mp4")
-        C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+        C.ROI_PRESETS_PATH.unlink(missing_ok=True); C.VIDEO_SETTINGS_PATH.unlink(missing_ok=True)
         cfg = C.defaults()
         cfg["source"]["path"] = "data/videos/first.mp4"
         C.save(cfg, remember=True)
@@ -182,13 +194,13 @@ class MonitorPageTest(unittest.TestCase):
             self.assertFalse(any("No road area" in w.value for w in at.warning))
         finally:
             io.CONFIG_PATH.unlink(missing_ok=True)
-            C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+            C.ROI_PRESETS_PATH.unlink(missing_ok=True); C.VIDEO_SETTINGS_PATH.unlink(missing_ok=True)
 
     def test_video_without_road_area_warns(self):
         videos = TEST_ROOT / "data" / "videos"
         write_video(videos / "first.mp4")
         write_video(videos / "unseen.mp4")
-        C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+        C.ROI_PRESETS_PATH.unlink(missing_ok=True); C.VIDEO_SETTINGS_PATH.unlink(missing_ok=True)
         cfg = C.defaults()
         cfg["source"]["path"] = "data/videos/first.mp4"
         C.save(cfg, remember=True)
@@ -199,7 +211,7 @@ class MonitorPageTest(unittest.TestCase):
             self.assertTrue(any("No road area has been saved for unseen.mp4" in w.value for w in at.warning))
         finally:
             io.CONFIG_PATH.unlink(missing_ok=True)
-            C.ROI_PRESETS_PATH.unlink(missing_ok=True)
+            C.ROI_PRESETS_PATH.unlink(missing_ok=True); C.VIDEO_SETTINGS_PATH.unlink(missing_ok=True)
 
     def test_error_state_is_shown(self):
         status = {"run_id": "r1", "state": "error", "message": "Video file not found: x.mp4",

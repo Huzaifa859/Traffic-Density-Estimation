@@ -18,12 +18,32 @@ Double-click `run.bat`, or from the repository root:
    (MATLAB takes 10 to 30 s to start, then builds the background), watch the panels,
    label and chart, **Stop** when done.
 
-**Each video keeps its own road area.** A road area belongs to one camera view, so
-when you save in Setup the ROI is remembered for that video (`shared/roi_presets.json`;
-the SPEC's `config.json` holds one ROI only). Switching video on the Live Monitor or in
-Setup restores that video's road area; a video that has none yet keeps the previous one
-and the page asks you to draw one in Setup. Other settings (thresholds and so on) are
-shared by all videos.
+**Each video keeps its own road area and detection settings.** What works depends on
+the camera view (road surface, shadows, camera sway, how large vehicles look), so when
+you save in Setup the road area and every setting (thresholds, shadow limits,
+cleanup, growth, perspective and so on) are stored for that video in
+`shared/video_settings.json`. The SPEC's `config.json` holds one set only; switching
+video on the Live Monitor or in Setup copies that video's set into it. A video with
+nothing saved yet keeps the current road area and settings, and the page asks you to
+check them in Setup. (`shared/roi_presets.json`, road areas only, from an earlier
+version, is still read.) If `config.json` changes while Setup is open, for example
+through the Live Monitor's video picker, Setup reloads it instead of letting Save write
+its older values back.
+
+Settings saved for the test video (`Road traffic video for object recognition.mp4`,
+a 34-minute motorway clip, moderate traffic, asphalt, steady camera):
+
+| Setting | Value |
+|---|---|
+| Road area | both carriageways, all lanes, median left out |
+| Growth into weaker pixels | on, 4 px |
+| Cancel camera shake (`preprocess.stabilize`) | off (steady camera) |
+| LOW up to / HIGH from | 14% / 24% |
+| Smoothed occupancy measured before the wider road area (median / p90 / max) | 16.9 / 19.8 / 22.4% |
+
+It also uses opening by reconstruction, `alpha_fg` 0.002, perspective weighting,
+minimum blob 0.0003 and hysteresis 1.5. The thresholds are judged by eye from these
+levels (the clip should read MEDIUM most of the time); tune them on labelled windows.
 3. **Analysis**: pick any run (newest first; earlier runs are archived in
    `shared/runs/`) to see its duration, mean and peak occupancy, time per class, the
    occupancy chart over the LOW / MEDIUM / HIGH bands, and download its CSV.
@@ -33,8 +53,8 @@ shared by all videos.
 
 ### Ground-truth labels (for the Evaluation page)
 
-One CSV per clip in `data/groundtruth/`, named after the clip (`clip1.csv` for
-`clip1.mp4`), with columns `start_s,end_s,label`:
+One CSV per clip in `data/groundtruth/`, named after the clip (`motorway.csv` for
+`motorway.mp4`), with columns `start_s,end_s,label`:
 
 ```
 start_s,end_s,label
@@ -80,12 +100,14 @@ launches `ingest/grabber.py`, waits up to 20 s for the first frame, and starts M
 - **Demo fallback**: "Video file as a simulated live stream" plays a clip through the
   grabber in real time, so the whole live path is exercised without a network.
 - The grabber can also be run by hand, for example:
-  `.venv\Scripts\python ingest/grabber.py --type file --source data/videos/clip1.mp4 --loop`
+  `.venv\Scripts\python ingest/grabber.py --type file --source "data/videos/Road traffic video for object recognition.mp4" --loop`
 
 ## Running the backend
 
-All commands run from the repository root. Put a clip at `data/videos/clip1.mp4`
-and a config at `shared/config.json` (any field left out takes the SPEC 4.1 default).
+All commands run from the repository root. Put a clip in `data/videos/`
+and a config at `shared/config.json` (any field left out takes the SPEC 4.1 default;
+the default video is `data/videos/Road traffic video for object recognition.mp4`, replacing the SPEC's
+`clip1.mp4`, which was removed from the project).
 
 Run the backend (writes status.json, the four JPEGs and history.csv to `shared/`):
 
@@ -94,16 +116,17 @@ matlab -batch "addpath('backend'); trafficBackend('shared/config.json')"
 ```
 
 Stop it by writing the word `stop` to `shared/command.txt` (`recalibrate` rebuilds the
-background). Measure end-to-end FPS over a whole clip (runs in a temp folder):
+background). Measure end-to-end FPS over a whole clip (runs in a temp folder; use a
+short clip, since a full pass over the 34-minute test video takes a long time):
 
 ```
-matlab -batch "addpath('backend'); benchmarkFps('data/videos/clip1.mp4', 'shared/config.json')"
+matlab -batch "addpath('backend'); benchmarkFps('data/videos/your_clip.mp4', 'shared/config.json')"
 ```
 
 Batch evaluation output (one row per second of video):
 
 ```
-matlab -batch "addpath('backend'); evaluateOffline('data/videos/clip1.mp4', 'shared/config.json', 'eval.csv')"
+matlab -batch "addpath('backend'); evaluateOffline('data/videos/your_clip.mp4', 'shared/config.json', 'eval.csv')"
 ```
 
 Unit and integration tests (prints a per-file summary; exits with a non-zero code if
@@ -126,6 +149,10 @@ clip. The SPEC section 10 unit tests are:
 
 SPEC section 0 asks for ambiguous points to be resolved with the simplest option
 and recorded here.
+
+Measurements marked "earlier test clip" were made on `clip1.mp4` (2.5 minutes,
+1280x720, concrete road, light traffic, swaying camera), which has since been removed
+from the project; the motorway video is the test video now.
 
 - **`imadjust_fixed`**: the SPEC does not define the "fixed" limits and config.json
   has no field for them. It is implemented as `imadjust(g)` with MATLAB's default
@@ -288,7 +315,7 @@ and recorded here.
   `Config change not applied: <reason>` until the file is fixed or reverted. A file
   that fails to parse is retried once a second later before being reported, in case
   it was caught mid-write.
-- **Measured on clip1.mp4**: a threshold edit changed the label 1.02 s after the file
+- **Measured on the earlier test clip**: a threshold edit changed the label 1.02 s after the file
   was written; an invalid edit was reported in 1.05 s; an ROI edit started
   re-bootstrapping after 1.2 s and was running again 4.1 s later.
 - **`evaluateOffline`** uses video time (frame timestamps) instead of the wall clock,
@@ -321,7 +348,7 @@ and recorded here.
 - **Saving while running** applies through hot reload (M3); the page says so.
 - **Python tests use `unittest`**, not pytest, so no new dependency was added.
 
-M4 acceptance (in the browser, on clip1.mp4): chose the video, cleared the ROI,
+M4 acceptance (in the browser, on the earlier test clip): chose the video, cleared the ROI,
 clicked a 5-point ROI around the left carriageway, saved, pressed Start (previous run
 archived, "Starting MATLAB", then live panels, label, metrics and chart updating at
 about 12 to 16 fps), pressed Stop (state stopped, last values kept, MATLAB exited, no
@@ -358,7 +385,7 @@ stderr output).
 - **Setup snapshot** for a live source runs the grabber for up to 10 s (or uses the
   running session's newest frame).
 
-M5 acceptance on clip1.mp4: (1) "Video file as a simulated live stream": snapshot,
+M5 acceptance on the earlier test clip: (1) "Video file as a simulated live stream": snapshot,
 Start, bootstrap, live panels at about 7 fps (grabber limit 10 fps), clean Stop.
 (2) A local MJPEG stand-in for the IP Webcam app: connected; camera killed ->
 "reconnecting" within 1 s and the backend's "No new frames..." message from 2 s;
@@ -385,9 +412,9 @@ appeared in no log or status file. Not yet tested with a real phone.
   top-20 table and a CSV download. Because hysteresis and dwell are left out, the
   sweep's value for the current thresholds can differ slightly from the main result.
 - **Video time** in `eval.csv` follows the frames' own timestamps, the clock a player
-  uses while playing. On `clip1.mp4` these run to 150.4 s although the file's header
+  uses while playing. On the earlier test clip these ran to 150.4 s although the file's header
   says 144.1 s (4509 frames at 29.97 fps); OpenCV reports the same frame timestamps.
-- M6 acceptance (browser, clip1.mp4): a finished run shown in Analysis; an offline
+- M6 acceptance (browser, earlier test clip): a finished run shown in Analysis; an offline
   evaluation started from the page finished in about a minute and was selected; with a
   temporary made-up label file (deleted afterwards) the page gave accuracy, per-class
   scores, the confusion matrix and the sweep, and the sweep's best pair (6% / 9%) was
@@ -412,7 +439,7 @@ appeared in no log or status file. Not yet tested with a real phone.
   grows by one row per second.
 
 **M7 acceptance.** Soak test, 30 minutes on the full live path: a local MJPEG
-stand-in for the IP Webcam app streaming clip1.mp4 in a loop -> grabber (10 fps) ->
+stand-in for the IP Webcam app streaming the earlier test clip in a loop -> grabber (10 fps) ->
 MATLAB LIVE mode, with the Live Monitor open in the browser throughout, sampled
 every 10 s. The camera was taken down twice (20 s at minute 10, 60 s at minute 20).
 
@@ -457,7 +484,7 @@ mid-run, a missing video, `run.bat`). Fixes from that pass:
 - Setup has a **Discard changes** button.
 - The app listens on localhost only (it was reachable from the local network).
 
-### Performance (clip1.mp4, 1280x720 at 30 fps, 640 px processing, frame_step 2)
+### Performance (earlier test clip, 1280x720 at 30 fps, 640 px processing, frame_step 2)
 
 Measured end to end (decode, processing, writing all outputs) on the development
 laptop: **mean 7.9 fps, median 6.5, minimum 5.4** over a 150 s run (no second below
@@ -488,7 +515,7 @@ would need a new config field) and `adapthisteq` (SPEC 5.4 allows falling back t
   detections fade out. In heavy traffic (`occS > slow_above_occ`) it is not applied,
   so queues are not absorbed. Default 0 reproduces the SPEC exactly; it must not
   exceed `alpha`. Setup: Background model > "Learning rate under detections".
-  Measured on clip1 with an ROI that includes the light pole (about 100 s):
+  Measured on the earlier test clip (swaying camera, light pole in the ROI, about 100 s):
 
   | alpha_fg | pole zone marked foreground (start / middle / end) | occupancy outside the pole (mean / peak) |
   |---|---|---|
@@ -497,36 +524,80 @@ would need a new config field) and `adapthisteq` (SPEC 5.4 allows falling back t
   | 0.002 | 0.4% / 13% / 0% | 3.54% / 14.6% |
   | 0.005 | 0.4% / 0.4% / 0% | 3.45% / 15.0% |
 
-  0.002 is used for clip1: it clears the pole within about a minute while a car
+  0.002 cleared the pole within about a minute while a car
   stopped for 30 s in moderate traffic is only about a third absorbed (0.005 would
   absorb about two thirds). Confirm the value on labelled clips (SPEC 10 ablation).
+- **Two more optional settings against partly missing vehicles (extensions, off by
+  default).** A diagnosis on the motorway clip showed that the main loss is the
+  threshold: bright vehicles push Otsu to about 47 grey levels, so dark and grey
+  vehicles on dark asphalt (difference 25-45) only pass in patches; the cleanup trimmed
+  about a fifth more and the shadow test about a tenth (mostly real shadows).
+  - `foreground.hysteresis_threshold` + `foreground.hysteresis_max_px` (default 4):
+    pixels above the threshold are seeds; connected pixels above `thresh_floor` are
+    added, but only within `hysteresis_max_px` steps of geodesic dilation (0 = full
+    `imreconstruct`). Unlimited growth flooded contrast halos and sway-smeared edges.
+  - `morphology.reconstruct_open`: opening by reconstruction
+    (`imreconstruct(imopen(fg, se), fg)`) still removes specks but keeps the full shape
+    of surviving vehicles.
+
+  Occupancy on the same frames (motorway 90 s / earlier test clip 100 s): current
+  8.7% / 5.0%, reconstruction only 12.6% / 6.1%, growth 4 px + reconstruction
+  19.5% / 8.9%. On the motorway (dark asphalt) the growth fills dark vehicles completely
+  with no halos; on bright concrete with a low sun it mainly adds car shadows darker
+  than `shadow_v_lo`, so it suits some cameras and not others. Both are enabled for the
+  motorway video. Both settings raise occupancy, so the LOW / HIGH thresholds have to
+  be re-checked after changing them.
 - **`runAllTests` no longer skips a broken test file silently.** MATLAB's
   `TestSuite.fromFolder` ignores a test file that does not parse; the runner now fails
   if any `test_*.m` contributes no tests.
-- **ROI for clip1 (config only):** a U-shaped polygon over both carriageways, from
-  just below the overpass to the bottom of the frame, leaving out the light pole and
-  the white median wall; the two sides join through a thin strip at the far end
-  because a single polygon cannot have a hole. Perspective weighting is on and the
-  minimum blob size is 0.0003 of the ROI (about 40 px) so distant cars survive.
-  Compared with the previous left-carriageway ROI over the clip: ROI 61% of the frame
-  instead of 25%, about 9 blobs per frame instead of 2, mean occupancy 6.0% instead
-  of 3.3% (perspective weighting raises it), and the pole no longer appears.
-- **Remaining limitation on swaying cameras:** after a (re)build of the background,
-  lane markings and other strong edges are slightly smeared in the median background,
-  so the first 30 to 40 s show scattered false patches until `alpha_fg` fades them; on
-  clip1 the frames from about 50 s on are clean. A steady camera does not have this.
+- **New setting `preprocess.stabilize` + `preprocess.stabilize_max_px` (extension, off
+  by default; default limit 8 px).** Measured camera motion: the motorway camera is
+  steady (under 0.2 px over the clip); the earlier test clip's camera moved about 0.5 px
+  between samples half a second apart (often 2 px), and its view tilted up by about
+  70 px during the first 55 s. Every strong edge (road edges, lane lines, rumble strips, drain
+  covers) then differs from the background and shows up as long false streaks.
+  `stabilizeFrame` estimates the shift of each preprocessed frame against the
+  background by phase correlation (Hann window, sub-pixel peak after Foroosh et al.,
+  within 0.08 px on synthetic shifts) and shifts the frame back: bilinear for the gray
+  frame the detection compares, whole pixels for the colour frame (shadow test and
+  display only), with the uncovered border taken from the background. During the
+  bootstrap every sample is aligned to the first one. A shift above the limit is not
+  corrected; if it lasts `background.reset_after_s` the camera has really moved, and
+  the automatic background rebuild (SPEC 5.3) is requested. The limit has to stay
+  small: the background is the reference, so with a 16 px limit the tilting clip kept
+  being pulled about 14 px back towards its starting view and the road area no longer sat on
+  the road. Cost 8.7 ms per frame at 640 px; base MATLAB only (`fft2`, indexing).
+
+  On the earlier test clip the streaks disappeared while the camera was settling, but
+  once it had settled the result looked no better than without alignment, so the
+  setting is off for the motorway video (steady camera) and stays available for
+  swaying cameras.
+- **Road area widened to the outer lanes (config only).** The saved road area cut off
+  the outermost lane on each side, so vehicles there were missed or cut in half. The
+  polygon now reaches the left and right image edges at the bottom (from 73% / 76% of
+  the height down to 99.5%). Over the
+  first 150 s a truck in the right outer lane and a dark car in the left one are now
+  detected, occupancy is unchanged (21.0% to 20.7% after 60 s, the outer lanes add to
+  both sides of the ratio) and nothing on the shoulders is detected.
+- **Remaining limitations:** after a (re)build of the background on a swaying camera,
+  lane markings are slightly smeared in the median background until `alpha_fg` fades
+  them. White and silver vehicles on a bright concrete road differ from the road by
+  less than the threshold and are often found only in parts or not at all at a
+  distance; that needs colour information in the foreground test (not in the SPEC).
 
 ### Known limitations (to check on real footage)
 
 - **Camera sway makes thin static objects look like foreground, and the error locks
-  in.** On `clip1.mp4` the camera moves slightly, so the light pole in the middle of
+  in.** On the earlier test clip the camera moved slightly, so the light pole in the middle of
   the road and the edge of the left barrier appear in the background at two offsets
   and are marked as foreground. Because the background is only updated away from
   foreground pixels (SPEC 5.3), those pixels are never corrected; only the automatic
   reset (80% of the ROI) would clear them. Workaround: draw the ROI on one carriageway
   so it excludes the pole; in the M4 run this removed the pole strip, but short
-  diagonal strips along high-contrast lane and barrier edges still appear. A real fix
-  needs a SPEC change (for example a very slow update of foreground pixels too).
+  diagonal strips along high-contrast lane and barrier edges still appear. Fixed since
+  by two extensions: `background.alpha_fg` (foreground pixels fade into the background
+  very slowly) and `preprocess.stabilize` (frames are aligned to the background before
+  comparing); see "Detection improvements after M7".
 
 - **Touching vehicles merge.** Closing with radius 5 joins vehicles less than about
   10 px apart into one blob, so `blob_count` undercounts in dense traffic. Occupancy

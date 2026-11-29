@@ -16,20 +16,23 @@ from pathlib import Path
 
 from . import io
 
-# Defaults exactly as listed in docs/SPEC.md section 4.1.
+# Defaults as listed in docs/SPEC.md section 4.1, except the default video
+# (the SPEC's data/videos/clip1.mp4 was removed from the project, see README).
 DEFAULTS: dict = {
-    "source": {"mode": "file", "path": "data/videos/clip1.mp4", "loop": True},
+    "source": {"mode": "file", "path": "data/videos/Road traffic video for object recognition.mp4", "loop": True},
     "roi": {"x": [0.10, 0.90, 0.80, 0.20], "y": [0.50, 0.50, 0.95, 0.95]},
     "proc": {"width": 640, "frame_step": 2},
-    "preprocess": {"median_k": 3, "contrast": "adapthisteq", "blur_sigma": 0},
+    "preprocess": {"median_k": 3, "contrast": "adapthisteq", "blur_sigma": 0,
+                   "stabilize": False, "stabilize_max_px": 8},
     "background": {"bootstrap_frames": 50, "bootstrap_interval_s": 0.5,
                    "alpha": 0.01, "alpha_slow": 0.002, "slow_above_occ": 40,
                    "reset_roi_frac": 0.8, "reset_after_s": 2,
                    "alpha_fg": 0},
     "foreground": {"thresh_floor": 25, "use_otsu": True,
                    "shadow_suppression": True, "shadow_v_lo": 0.4, "shadow_v_hi": 0.95,
-                   "shadow_hs_tol": 0.1},
-    "morphology": {"open_radius": 2, "close_radius": 5, "fill_holes": True},
+                   "shadow_hs_tol": 0.1, "hysteresis_threshold": False,
+                   "hysteresis_max_px": 4},
+    "morphology": {"open_radius": 2, "close_radius": 5, "fill_holes": True, "reconstruct_open": False},
     "blobs": {"min_area_frac": 0.002, "connectivity": 8},
     "density": {"low_max": 15, "high_min": 30, "hysteresis": 3,
                 "min_dwell_s": 3, "smooth_window_s": 5},
@@ -40,7 +43,12 @@ DEFAULTS: dict = {
 
 # Settings added beyond the SPEC 4.1 list (README "Implementation notes").
 # Their defaults reproduce the SPEC behaviour exactly.
-EXTENSIONS = {("background", "alpha_fg"): 0}
+EXTENSIONS = {("preprocess", "stabilize"): False,
+              ("preprocess", "stabilize_max_px"): 8,
+              ("background", "alpha_fg"): 0,
+              ("foreground", "hysteresis_threshold"): False,
+              ("foreground", "hysteresis_max_px"): 4,
+              ("morphology", "reconstruct_open"): False}
 
 CONTRAST_MODES = ("none", "imadjust_fixed", "adapthisteq", "histeq")
 
@@ -70,6 +78,12 @@ PARAMS: tuple[Param, ...] = (
           help="1 disables the filter."),
     Param("preprocess", "blur_sigma", "Gaussian blur sigma", "float", 0, 5, 0.1,
           help="0 disables the blur."),
+    Param("preprocess", "stabilize", "Cancel camera shake", "bool",
+          help="Aligns each frame to the background before comparing, so a swaying camera does not "
+               "turn lane lines and road edges into detections. A camera that stays moved further than "
+               "the limit rebuilds the background instead. Off = SPEC behaviour."),
+    Param("preprocess", "stabilize_max_px", "Largest shake corrected (px)", "int", 1, 100, 1,
+          help="At the processing width. Bigger shifts count as the camera having moved."),
     Param("background", "bootstrap_frames", "Bootstrap frames", "int", 5, 200, 1),
     Param("background", "bootstrap_interval_s", "Bootstrap interval (s)", "float", 0, 5, 0.1),
     Param("background", "alpha", "Learning rate", "float", 0.001, 0.2, 0.001),
@@ -86,9 +100,18 @@ PARAMS: tuple[Param, ...] = (
     Param("foreground", "shadow_v_lo", "Shadow brightness ratio, low", "float", 0, 1, 0.01),
     Param("foreground", "shadow_v_hi", "Shadow brightness ratio, high", "float", 0, 1, 0.01),
     Param("foreground", "shadow_hs_tol", "Shadow hue/saturation tolerance", "float", 0, 1, 0.01),
+    Param("foreground", "hysteresis_threshold", "Grow detections into weaker connected pixels", "bool",
+          help="Pixels above the threshold seed each detection; connected pixels above the threshold floor "
+               "are added. Recovers dark or grey vehicles that only pass in patches. Off = SPEC behaviour."),
+    Param("foreground", "hysteresis_max_px", "Growth limit (px, 0 = unlimited)", "int", 0, 20, 1,
+          help="How far growth may reach from the strong part. Small values fill vehicles without "
+               "spreading into shadows or contrast halos."),
     Param("morphology", "open_radius", "Opening radius (px)", "int", 0, 10, 1),
     Param("morphology", "close_radius", "Closing radius (px)", "int", 0, 20, 1),
     Param("morphology", "fill_holes", "Fill holes", "bool"),
+    Param("morphology", "reconstruct_open", "Keep full vehicle shape after the opening", "bool",
+          help="Opening by reconstruction: specks are still removed, but surviving vehicles keep their "
+               "edges. Off = SPEC behaviour."),
     Param("blobs", "min_area_frac", "Minimum blob area (fraction of ROI)", "float", 0, 0.05, 0.0001),
     Param("blobs", "connectivity", "Connectivity", "choice", choices=(4, 8)),
     Param("density", "low_max", "LOW up to occupancy (%)", "float", 0, 100, 0.5),
@@ -219,57 +242,114 @@ def to_json(cfg: dict) -> str:
 def save(cfg: dict, path: Path = io.CONFIG_PATH, remember: bool = False) -> None:
     """Validate, then write config.json atomically. Raises ValueError if invalid.
 
-    remember=True also records the ROI as this source's road area (roi_for);
-    Setup does that when the user saves a road area they drew."""
+    remember=True also stores the road area and all detection settings as
+    this source's own (settings_for); Setup does that when the user saves."""
     problems = validate(cfg)
     if problems:
         raise ValueError("; ".join(problems))
     io.write_text_atomic(path, to_json(cfg))
     if remember:
-        remember_roi(cfg["source"]["path"], cfg["roi"])
+        remember_settings(cfg)
 
 
-# ------------------------------------------------------- ROI per video
-# A road area belongs to one camera view, so the UI remembers the last ROI
-# saved for each source in shared/roi_presets.json (a UI-only file; the
-# SPEC's config.json has room for one ROI only).
+# ------------------------------------------------- settings per video
+# A road area and the detection settings that work belong to one camera
+# view (road surface, shadows, camera sway, how large vehicles look), so the
+# UI keeps them per source in shared/video_settings.json: every config
+# section except source and run. The SPEC's config.json holds one set only;
+# switching video copies that video's set into it. shared/roi_presets.json
+# (road areas only, from an earlier version) is still read as a fallback.
+VIDEO_SETTINGS_PATH = io.SHARED / "video_settings.json"
 ROI_PRESETS_PATH = io.SHARED / "roi_presets.json"
+PER_VIDEO_SECTIONS = tuple(s for s in DEFAULTS if s not in ("source", "run"))
 
 
 def _source_key(source_path: str) -> str:
     return str(source_path).strip().replace("\\", "/")
 
 
+def _valid_roi(roi) -> bool:
+    return (isinstance(roi, dict) and len(roi.get("x", [])) >= 3
+            and len(roi.get("x", [])) == len(roi.get("y", [])))
+
+
+def settings_for(source_path: str) -> dict | None:
+    """The detection settings saved for this source (sections incl. roi), or None.
+
+    Only known keys are kept; a saved set from before a new setting existed
+    simply lacks it, and the current value is used for it.
+    """
+    saved = (io.read_json(VIDEO_SETTINGS_PATH) or {}).get(_source_key(source_path))
+    if not isinstance(saved, dict):
+        return None
+    out = {}
+    for section in PER_VIDEO_SECTIONS:
+        values = saved.get(section)
+        if section == "roi":
+            if _valid_roi(values):
+                out["roi"] = {"x": list(values["x"]), "y": list(values["y"])}
+        elif isinstance(values, dict):
+            out[section] = {k: v for k, v in values.items() if k in DEFAULTS[section]}
+    return out or None
+
+
 def roi_for(source_path: str) -> dict | None:
-    """The ROI last saved for this source, or None."""
-    roi = (io.read_json(ROI_PRESETS_PATH) or {}).get(_source_key(source_path))
-    if isinstance(roi, dict) and len(roi.get("x", [])) >= 3 and len(roi.get("x", [])) == len(roi.get("y", [])):
-        return {"x": list(roi["x"]), "y": list(roi["y"])}
-    return None
+    """The road area saved for this source, or None."""
+    s = settings_for(source_path)
+    if s and "roi" in s:
+        return s["roi"]
+    legacy = (io.read_json(ROI_PRESETS_PATH) or {}).get(_source_key(source_path))
+    return {"x": list(legacy["x"]), "y": list(legacy["y"])} if _valid_roi(legacy) else None
+
+
+def remember_settings(cfg: dict) -> None:
+    """Store cfg's road area and detection settings as its source's own."""
+    key = _source_key(cfg["source"]["path"])
+    if not key:
+        return
+    store = io.read_json(VIDEO_SETTINGS_PATH) or {}
+    store[key] = {s: copy.deepcopy(cfg[s]) for s in PER_VIDEO_SECTIONS}
+    io.write_text_atomic(VIDEO_SETTINGS_PATH, json.dumps(store, indent=2))
 
 
 def remember_roi(source_path: str, roi: dict) -> None:
+    """Store only a road area for a source (its other settings, if any, stay)."""
     key = _source_key(source_path)
     if not key:
         return
-    presets = io.read_json(ROI_PRESETS_PATH) or {}
-    presets[key] = {"x": list(roi["x"]), "y": list(roi["y"])}
-    io.write_text_atomic(ROI_PRESETS_PATH, json.dumps(presets, indent=2))
+    store = io.read_json(VIDEO_SETTINGS_PATH) or {}
+    entry = store.get(key) if isinstance(store.get(key), dict) else {}
+    entry["roi"] = {"x": list(roi["x"]), "y": list(roi["y"])}
+    store[key] = entry
+    io.write_text_atomic(VIDEO_SETTINGS_PATH, json.dumps(store, indent=2))
+
+
+def apply_settings(cfg: dict, source_path: str) -> tuple[dict, bool, bool]:
+    """(cfg with the source's saved settings applied, settings_found, roi_found)."""
+    new = copy.deepcopy(cfg)
+    saved = settings_for(source_path) or {}
+    for section, values in saved.items():
+        if section == "roi":
+            new["roi"] = values
+        else:
+            new[section].update(values)
+    roi = roi_for(source_path)
+    if roi:
+        new["roi"] = roi
+    return new, any(s != "roi" for s in saved), roi is not None
 
 
 def switch_video(cfg: dict, video_path: str) -> tuple[dict, bool]:
-    """cfg with a video file as the source and that video's remembered ROI.
+    """cfg with a video file as the source and that video's own settings.
 
-    Returns (new cfg, roi_found). Without a remembered ROI the current one is
-    kept (it may not fit the new camera view). The current ROI is remembered
-    for the current source first, so switching back restores it.
+    Returns (new cfg, roi_found). A video with nothing saved keeps the current
+    road area and settings (the road area may not fit its camera view). The
+    current source's settings are stored first if it has none yet, so
+    switching back restores them.
     """
-    if cfg["source"]["path"] and roi_for(cfg["source"]["path"]) is None:
-        remember_roi(cfg["source"]["path"], cfg["roi"])
-    new = copy.deepcopy(cfg)
+    if cfg["source"]["path"] and settings_for(cfg["source"]["path"]) is None:
+        remember_settings(cfg)
     loop = bool(cfg["source"]["loop"]) if cfg["source"]["mode"] == "file" else True
+    new, _, roi_found = apply_settings(cfg, video_path)
     new["source"] = {"mode": "file", "path": video_path, "loop": loop}
-    roi = roi_for(video_path)
-    if roi:
-        new["roi"] = roi
-    return new, roi is not None
+    return new, roi_found

@@ -1,6 +1,7 @@
 function benchmarkFps(videoPath, cfgPath)
 %BENCHMARKFPS Run trafficBackend over a video once and print the average FPS.
-%   benchmarkFps() uses data/videos/clip1.mp4 and the default config.
+%   benchmarkFps() uses the default video (data/videos/Road traffic video for object recognition.mp4,
+%   34 minutes, so a full pass takes a long time) and the default config.
 %   benchmarkFps(videoPath) uses another video.
 %   benchmarkFps(videoPath, cfgPath) takes the other settings (ROI,
 %   thresholds) from cfgPath.
@@ -14,7 +15,7 @@ function benchmarkFps(videoPath, cfgPath)
 
 repoRoot = fileparts(fileparts(mfilename('fullpath')));
 if nargin < 1 || isempty(videoPath)
-    videoPath = fullfile(repoRoot, 'data', 'videos', 'clip1.mp4');
+    videoPath = fullfile(repoRoot, 'data', 'videos', 'Road traffic video for object recognition.mp4');
 end
 
 work = tempname;

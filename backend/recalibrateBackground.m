@@ -10,8 +10,8 @@ function [bg, src, state, info] = recalibrateBackground(bg, src, cfg, roi, state
 %   when the build succeeds, so a failed rebuild (for example the video
 %   ended) leaves the old background intact.
 %
-%   Either way the reset trigger is cleared (overSince = NaN,
-%   resetRequested = false), so a failure does not retry on every frame:
+%   Either way the reset triggers are cleared (overSince = NaN,
+%   stab.movedSince = NaN, resetRequested = false), so a failure does not retry on every frame:
 %   the condition must again hold for reset_after_s before the next
 %   automatic attempt. On success state.bg.resetCount increases and
 %   state.bg.lastReset records the reason.
@@ -43,4 +43,5 @@ catch e
 end
 state.bg.overSince = NaN;
 state.bg.resetRequested = false;
+state.stab.movedSince = NaN;
 end

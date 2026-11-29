@@ -157,6 +157,25 @@ tc.verifyTrue(any(closeFirst(:)), 'the wrong order keeps a block');
 tc.verifyFalse(any(clean(cfg, fg, roi), 'all'), 'cleanMask opens first');
 end
 
+function testOpeningByReconstructionKeepsShape(tc)
+% Extension: specks are still removed, but a surviving object keeps every
+% pixel, including a thin part the plain opening would trim away.
+cfg = makeCfg(tc, struct('close_radius', 0, 'fill_holes', false));
+tc.verifyFalse(cfg.morphology.reconstruct_open, 'off by default');
+roi = true(60, 60);
+fg = false(60, 60);
+fg(21:40, 21:40) = true;          % vehicle body
+fg(29:31, 41:52) = true;          % thin attached part (3 px, mirror / trailer bar)
+fg(5, 5) = true;                  % speck
+plain = clean(cfg, fg, roi);
+tc.verifyFalse(any(plain(29:31, 45:52), 'all'), 'plain opening trims the thin part');
+cfg.morphology.reconstruct_open = true;
+rec = clean(cfg, fg, roi);
+expected = fg;
+expected(5, 5) = false;
+tc.verifyEqual(rec, expected, 'full shape kept, speck removed');
+end
+
 function testZeroRadiusSkipsStep(tc)
 roi = true(40, 40);
 fg = false(40, 40); fg(20, 20) = true;

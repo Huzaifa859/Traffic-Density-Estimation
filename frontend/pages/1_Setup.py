@@ -82,6 +82,18 @@ saved, saved_problems = C.load()
 if saved_problems:
     st.warning("The saved config has problems (shown below); fix them and save.")
 
+# If config.json was changed elsewhere while this page was open (the Live
+# Monitor's video picker, another browser tab), start again from the file
+# instead of letting Save write this page's older values back over it.
+saved_text = C.to_json(saved)
+if st.session_state.get("setup_seen") not in (None, saved_text):
+    for key in [k for k in st.session_state if str(k).startswith(("param_", "src_"))]:
+        del st.session_state[key]
+    for key in ("roi_pts", "setup_base", "roi_notice"):
+        st.session_state.pop(key, None)
+    st.info("The settings were changed elsewhere, so this page reloaded them.")
+st.session_state.setup_seen = saved_text
+
 if "roi_pts" not in st.session_state:
     st.session_state.roi_pts = roi_from_cfg(saved)
     st.session_state.last_click = None
@@ -147,17 +159,28 @@ else:
 for msg in source_problems:
     st.error(msg)
 
-# Each video keeps its own road area: switching the source loads the one saved for it.
+# Each video keeps its own road area and detection settings: switching the
+# source loads the ones saved for it (the parameter widgets below restart
+# from them).
 if st.session_state.get("roi_source") != source_path:
     if "roi_source" in st.session_state and source_path:
-        preset = C.roi_for(source_path)
-        if preset:
-            st.session_state.roi_pts = list(zip(preset["x"], preset["y"]))
+        applied, found_settings, found_roi = C.apply_settings(saved, source_path)
+        if found_roi:
+            st.session_state.roi_pts = list(zip(applied["roi"]["x"], applied["roi"]["y"]))
+        if found_settings:
+            for key in [k for k in st.session_state if str(k).startswith("param_")]:
+                del st.session_state[key]
+            st.session_state.setup_base = (source_path, applied)
+        if found_settings:
+            st.session_state.roi_notice = ("info", "Loaded the road area and settings saved for this source.")
+        elif found_roi:
             st.session_state.roi_notice = ("info", "Loaded the road area saved for this source.")
         else:
-            st.session_state.roi_notice = ("warning", "No road area has been saved for this source yet. "
-                                           "The current one is kept; draw a new one below if it does not fit.")
+            st.session_state.roi_notice = ("warning", "Nothing has been saved for this source yet. The current "
+                                           "road area and settings are kept; adjust them below if they do not fit.")
     st.session_state.roi_source = source_path
+setup_base = st.session_state.get("setup_base")
+base = setup_base[1] if setup_base and setup_base[0] == source_path else saved
 
 snapshot = None
 if mode == "file":
@@ -185,7 +208,8 @@ else:
 # 2. Road area -------------------------------------------------------------
 st.subheader("2. Road area (ROI)")
 st.caption("Click the corners of the road area on the image, in order. "
-           "At least 3 points. The polygon closes automatically. Each video keeps its own road area.")
+           "At least 3 points. The polygon closes automatically. Each video keeps its own road area "
+           "and settings (saved with Save).")
 notice = st.session_state.get("roi_notice")
 if notice:
     (st.info if notice[0] == "info" else st.warning)(notice[1])
@@ -230,12 +254,12 @@ else:
 
 # 3. Parameters ------------------------------------------------------------
 st.subheader("3. Parameters")
-new = copy.deepcopy(saved)
+new = copy.deepcopy(base)
 for section in C.SECTION_TITLES:
     with st.expander(C.SECTION_TITLES[section]):
         for p in (q for q in C.PARAMS if q.section == section):
             key = f"param_{p.section}_{p.key}"
-            value = saved[p.section][p.key]
+            value = base[p.section][p.key]
             if p.kind == "bool":
                 v = st.toggle(p.label, value=bool(value), key=key, help=p.help or None)
             elif p.kind == "choice":
@@ -271,6 +295,7 @@ def discard():
     st.session_state.roi_pts = roi_from_cfg(saved)
     st.session_state.roi_source = str(saved["source"]["path"])
     st.session_state.pop("roi_notice", None)
+    st.session_state.pop("setup_base", None)
 
 
 col_save, col_discard, col_note = st.columns([1, 1.4, 3.6])
@@ -278,7 +303,9 @@ col_discard.button("Discard changes", on_click=discard, disabled=not unsaved, wi
                    help="Undo all unsaved edits on this page.")
 if col_save.button("Save", type="primary", disabled=bool(problems) or not unsaved, width="stretch"):
     C.save(new, remember=True)
+    st.session_state.setup_seen = C.to_json(new)     # our own change, not an outside one
     st.session_state.pop("roi_notice", None)
+    st.session_state.pop("setup_base", None)
     pm = get_manager()
     if pm.is_running() and new["source"] != saved["source"]:
         # The backend reopens the source by hot reload; the grabber feeding
