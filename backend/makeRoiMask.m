@@ -9,6 +9,12 @@ function roi = makeRoiMask(cfg, h, w)
 %   fraction 0 to the left/top image edge and 1 to the right/bottom edge,
 %   so a full-frame ROI covers every pixel. (The SPEC writes x*w, which is
 %   the same mapping shifted by half a pixel.)
+%
+%   With cfg.calibration.enabled (extension, README) the mask also leaves
+%   out pixels that are not on the road plane (on or above its horizon,
+%   groundMap) and, when calibration.max_distance_m > 0, road farther than
+%   that from the nearest road point of the polygon: far away a pixel
+%   covers so much road that a few noisy pixels would swing the occupancy.
 
 if ~isPositiveInt(h) || ~isPositiveInt(w)
     error('traffic:roi:badSize', 'makeRoiMask needs positive integer h and w, got h = %s, w = %s.', ...
@@ -36,6 +42,18 @@ roi = poly2mask(0.5 + x * w, 0.5 + y * h, h, w);
 if ~any(roi(:))
     error('traffic:roi:empty', ...
         'ROI polygon covers no pixels at %dx%d. Draw a larger road area.', w, h);
+end
+
+if isfield(cfg, 'calibration') && cfg.calibration.enabled
+    g = groundMap(cfg, h, w);
+    roi = roi & g.valid;
+    if ~any(roi(:))
+        error('traffic:roi:empty', ...
+            'The road area is entirely above the horizon of the calibration. Check the 4 calibration points.');
+    end
+    if cfg.calibration.max_distance_m > 0
+        roi = roi & g.V <= min(g.V(roi)) + cfg.calibration.max_distance_m;
+    end
 end
 end
 

@@ -1,10 +1,20 @@
-function [bg, state, r] = processFrame(frame, bg, roi, state, cfg, tNow)
+function [bg, state, r] = processFrame(frame, bg, roi, state, cfg, tNow, tMedia)
 %PROCESSFRAME Run one frame through the pipeline (docs/SPEC.md 5.1 loop body).
 %   [bg, state, r] = processFrame(frame, bg, roi, state, cfg, tNow)
 %     preprocess -> stabilizeFrame -> compensateGain -> detectForeground -> cleanMask -> filterBlobs ->
 %     computeOccupancy -> classifyDensity -> updateBackground
 %   tNow is the time in seconds (wall clock in trafficBackend, video time
-%   in evaluateOffline).
+%   in evaluateOffline). tMedia (optional, default tNow) is the frame's time
+%   on the source's own clock, video time for a file: vehicle tracking uses
+%   it so speeds stay right when frames are processed slower than real time.
+%
+%   With cfg.foreground.shadow_regions (extension) shadows are found as
+%   whole regions (shadowRegions) and large ones are kept out of the mask
+%   after cleanMask, which would otherwise fill them back in.
+%
+%   With cfg.counting.enabled (extension) the vehicles are split apart
+%   (splitVehicles) and tracked (trackVehicles); r.traffic holds the counts,
+%   flow, speed, density and the vehicles in view, [] when counting is off.
 %
 %   r fields: rgb, g (processed frame), fg (final mask), blobs, occ, occS,
 %   label, T (foreground threshold used), shift ([dx dy] camera shake
@@ -26,8 +36,24 @@ prevFg = [];
 if isfield(state, 'prevFg'), prevFg = state.prevFg; end
 [g, rgb, gain] = compensateGain(g, rgb, bg, roi, prevFg, cfg);   % no-op unless preprocess.gain_compensation
 [fg, fgInfo] = detectForeground(g, rgb, bg, roi, cfg);
+keepOut = [];
+if cfg.foreground.shadow_suppression && cfg.foreground.shadow_regions
+    [shadow, keepOut] = shadowRegions(fgInfo.fgRaw, fgInfo.shadow, rgb, bg, state, cfg);
+    fg = fgInfo.fgRaw & ~shadow;
+end
 fg = cleanMask(fg, cfg, roi, state);
-[fg, blobs] = filterBlobs(fg, roi, cfg);
+if ~isempty(keepOut)
+    fg = fg & ~keepOut;            % cleanup must not fill large shadows back in
+end
+[fg, blobs] = filterBlobs(fg, roi, cfg, state.scale);
+traffic = [];
+if isfield(state, 'trk') && state.trk.enabled
+    if nargin < 7 || isnan(tMedia)
+        tMedia = tNow;
+    end
+    L = splitVehicles(fg, state.scale, cfg.counting.split_depth_px, blobs.minArea);
+    [state.trk, traffic] = trackVehicles(state.trk, L, state.scale, blobs.minArea, tMedia);
+end
 occ = computeOccupancy(fg, roi, state, cfg);
 [state, occS, label] = classifyDensity(state, occ, tNow, cfg);
 [state, zones] = classifyZones(state, fg, tNow, cfg);
@@ -37,6 +63,7 @@ state.prevFg = fg;
 r = struct('rgb', rgb, 'g', g, 'fg', fg, 'blobs', blobs, ...
     'occ', occ, 'occS', occS, 'label', label, 'T', fgInfo.T, 'shift', stab.shift, 'gain', gain);
 r.zones = zones;
+r.traffic = traffic;
 end
 
 % -------------------------------------------------------------------------

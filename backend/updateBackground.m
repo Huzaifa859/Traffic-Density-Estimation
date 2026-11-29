@@ -19,6 +19,10 @@ function [bg, state] = updateBackground(bg, g, rgb, fg, occS, state, cfg, tNow)
 %   (occS > slow_above_occ) the protected pixels are not updated at all, so
 %   queued vehicles are not absorbed. alpha_fg = 0 is exactly SPEC 5.3.
 %
+%   When bg has a per-pixel variance (bg.var, for the adaptive foreground
+%   model) it is learnt the same way, on kept pixels only, at rate a:
+%     var = var + a*keep.*((frame - bg)^2 - var)       (at least 1)
+%
 %   [bg, state] = updateBackground(..., tNow) also checks the automatic
 %   reset condition with tNow in seconds: if the fraction of ROI pixels in
 %   fg stays above cfg.background.reset_roi_frac for at least
@@ -43,7 +47,13 @@ w = a * keep;
 if aFg > 0
     w = w + aFg * (1 - keep);
 end
-bg.gray = bg.gray + w .* (single(g) - bg.gray);
+dg = single(g) - bg.gray;
+if isfield(bg, 'var')
+    % running per-pixel variance (adaptive foreground model), learnt only
+    % where there is no vehicle, at the background learning rate
+    bg.var = max(bg.var + (a * keep) .* (dg .^ 2 - bg.var), 1);
+end
+bg.gray = bg.gray + w .* dg;
 bg.rgb = bg.rgb + w .* (single(rgb) - bg.rgb);
 state.bg.lastAlpha = a;
 

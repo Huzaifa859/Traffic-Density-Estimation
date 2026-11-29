@@ -80,7 +80,8 @@ for name = {'annotated.jpg', 'mask.jpg', 'background.jpg', 'processed.jpg'}
 end
 h = readtable(fullfile(tc.TestData.dir, 'history.csv'), 'TextType', 'string');
 tc.verifyEqual(h.Properties.VariableNames, ...
-    {'timestamp', 'frame_idx', 'occupancy_raw', 'occupancy_smooth', 'label', 'blob_count', 'fps'});
+    {'timestamp', 'frame_idx', 'occupancy_raw', 'occupancy_smooth', 'label', 'blob_count', 'fps', ...
+     'vehicles_counted', 'flow_per_min', 'speed_kmh', 'density_per_km'});
 tc.verifyGreaterThan(height(h), 1);
 tc.verifyTrue(all(ismember(h.label, ["LOW", "MEDIUM", "HIGH"])));
 tc.verifyGreaterThan(max(h.occupancy_raw), 0, 'the moving car is detected');

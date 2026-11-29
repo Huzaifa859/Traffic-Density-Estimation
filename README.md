@@ -231,6 +231,14 @@ windows, LOW / MEDIUM / HIGH, labelled by two people with disagreements resolved
 least 150 windows across clips, roughly balanced (SPEC section 10). Choose thresholds
 on tuning clips with the sweep, then report accuracy on different test clips.
 
+The **Labels** page writes these files. Pick a clip; it plays one 5-second window at a
+time on a loop (1x or 2x), and you press 1, 2 or 3 for LOW, MEDIUM or HIGH (arrow keys
+move, N jumps to the next unlabelled window, Space replays). Every label is saved at
+once. As a labeller, each person saves their own file (`<clip>__<name>.csv`); with two
+labellers the page shows their agreement and Cohen's kappa, lists the windows they
+disagree on to settle, and saves the agreed result as `<clip>.csv`, the file the
+Evaluation page reads.
+
 MATLAB is found through `frontend/settings.toml` (`matlab_exe`), then `matlab` on
 PATH, then `C:\Program Files\MATLAB\R*\bin\matlab.exe`.
 
@@ -920,6 +928,156 @@ carriageways as zones (in the first test the left carriageway read HIGH at 32% w
 the right read LOW at 12% and the whole road MEDIUM). The LOW / HIGH thresholds were
 not retuned; the median runs slightly below the mean, so check them on labelled windows.
 
+### Camera calibration, vehicle counting and speed (extensions)
+
+Three questions the pixel occupancy cannot answer: how much road is really covered (a
+far pixel is many square metres, a near one a few square centimetres), how many
+vehicles pass, and how fast. All three extensions are off by default.
+
+**Camera calibration (`calibration`).** In Setup, under Camera calibration, drag four
+points onto the corners of a rectangle on the road whose size you know (for example one
+lane, from the start of one lane-line dash to the start of the next) and enter its width
+and length. `groundMap` fits the homography from image to road plane (direct linear
+transform on the four points) and derives:
+
+- each pixel's road position in metres, the road area it covers (|det J| of the map,
+  which for a homography is |det H| / |w|^3) and the horizon (pixels on or beyond it are
+  left out of the road area);
+- the camera, by Zhang's method for one plane, assuming square pixels and the optical
+  axis through the image centre: its height, field of view and the road point below it.
+  On the motorway video: 9.3 m up, 63 degree view, above the central reservation. Setup
+  shows these with the road area in square metres and a top-down view of the road
+  (lane lines there must come out straight and parallel), so a misplaced point shows;
+- `calibration.max_distance_m` (default 150 m, 0 = no limit): road farther than that
+  from the nearest part of the road area is left out.
+
+Occupancy then becomes the share of the road surface taken by vehicles: the sum over
+foreground pixels of road area times footprint share, over the road area of the ROI in
+m^2. The footprint share corrects for height: a vehicle of length L and height h at
+distance d hides h*d/(H - h) of road behind its roof (H the camera height), so its image
+covers L + h*d/(H - h) of road for L of footprint; `groundMap` uses
+1 / (1 + (h/L) * d / (H - h)) for a typical vehicle box (h/L = 0.3, h = 1.5 m)
+(`calibration.height_correction`, on by default). Calibration replaces `perspective`,
+whose linear `far_weight` approximates the same correction, and distance scaling then
+uses the calibrated size (metres per pixel across the road) instead of the road area's
+width.
+
+Measured on 1:00-8:00 of the motorway, calibrated on one lane (3.65 m) and one lane-line
+cycle (9 m), the usual values for a UK motorway, not measured on site:
+
+| Weighting | Far third of the ROI rows: share of road | Share of occupancy | Mean occupancy | Correlation with pixel occupancy |
+|---|---|---|---|---|
+| Pixels (SPEC) | 18% (of pixels) | 35% | 14.2% | 1 |
+| Linear, `far_weight` 3 | 26% (weighted) | 45% | 15.7% | 0.99 |
+| Road area, 150 m limit | 78% | 88% | 24.4% | 0.74 |
+| Footprint, 150 m limit | 78% | 80% | 6.3% | 0.83 |
+| Footprint, 80 m limit | 72% | 77% | 6.8% | 0.91 |
+
+Plain road area lets the far road dominate, where vehicles look several times longer on
+the road plane than they are. With the footprint correction the far third's share of
+the occupancy follows its share of the road. The values are now physical (even a jam is
+well under 100%), so the LOW / HIGH limits have to be set again from labelled windows;
+the motorway settings stay uncalibrated until then. In `test_calibration` a simulated
+camera 10 m up is recovered exactly (focal length, height, position), a flat 3 m x 6 m
+patch weighs 18 m^2 within 8% near and far although its pixel counts differ ten times,
+and a 4.5 x 1.8 x 1.5 m box counts within 25% of its 8.1 m^2 footprint, near and far
+within 20% of each other.
+
+**Vehicle counting (`counting`).** In Setup, under the road area, switch on Count
+vehicles and drag the cyan count line across the road, low in the picture.
+`trackVehicles` follows each vehicle as the bottom centre of its box, where it meets the
+road: constant-velocity prediction, then assignment by minimum total cost with
+`matchpairs` (the Hungarian method), cost = distance to the prediction over the smaller
+of the two box sizes + 0.5 * |log(area ratio)|, at most 1. A track confirmed by 4
+matches is counted once, towards the camera (down the image) or away, when it is on the
+other side of the line than where it was first seen, has moved at least half its size,
+and moves the way it crossed (a box whose bottom jumps over the line as it merges with a
+neighbour does not count). With calibration the point is also mapped to the road and the
+speed is the least-squares slope of its position over the last 2 s. Tracking runs on
+video time for files, so speeds stay right when processing is slower than real time.
+
+The Live Monitor tags each tracked vehicle with its speed and shows the counts, the flow
+(crossings in the last minute), the mean speed of those crossings and the density
+(vehicles in view per km of road); `history.csv` gains `vehicles_counted`,
+`flow_per_min`, `speed_kmh` and `density_per_km`, and the Analysis page plots flow and
+speed for the run. Counting adds about 3 ms per frame (14.7 fps in a live run on the
+motorway).
+
+Accuracy from line-scan ground truth: the pixel row under the count line, taken from
+every frame and stacked over time, shows each crossing vehicle as one streak to count by
+eye, with the counted crossings marked on it.
+
+| Stretch | Visible crossings (away / towards) | Counted |
+|---|---|---|
+| 1:40-2:00 | 39 (16 / 23) | 39 (16 / 23) |
+| 4:50-5:20 | 76 (42 / 34) | 73 (42, one of them twice / 31) |
+
+The misses were cars passing side by side. Speeds read 80-110 km/h on the free-flowing
+carriageway and 10-30 km/h in the queue on the other, which matches the video.
+`counting.split_depth_px` (default 0, off) cuts touching vehicles apart with a
+marker-controlled watershed on the distance transform (`splitVehicles`, per blob, scaled
+with distance). With depth 3 the first stretch counted 51 instead of 39: it cut buses,
+trucks and some cars into pieces that each crossed the line. It stays off.
+
+**Foreground models (measured, not used for the motorway).**
+
+- `foreground.model = "adaptive"`: each pixel gets its own threshold,
+  max(`sigma_k` * sigma, `adaptive_floor`), from its noise (a robust variance from the
+  median absolute deviation of the bootstrap frames, then learnt with the background).
+  On the motorway it made the masks worse: CLAHE changes the road around every vehicle,
+  so the low thresholds grow halos (occupancy 13.6% -> 18.8% at 5:02 and 6.3% -> 14.8%
+  at 20:57, with no vehicle more), and the busy lanes get a high noise estimate from
+  the bootstrap, so the body of the blue truck at 5:02 was lost. It suits footage without local contrast enhancement and a quiet,
+  steady background.
+- `foreground.edge_cue`: edges the background does not have (Sobel, `edge_thresh` above
+  the background's, which is dilated by a pixel so camera jitter does not count) add
+  foreground and veto the shadow test for regions with texture inside: a shadow is
+  smooth, a dark car has windows and an outline. In the tests a grey car that the
+  shadow test cut down to its windows (32%) is kept at over 90%, while a smooth shadow is
+  still removed. On eight motorway frames the change was small (occupancy within 6%).
+
+### Shadows from low sun (`foreground.shadow_regions`)
+
+Four minutes of a live run on the motorway (3:49-7:44, frames, masks and background
+saved every 8 s) showed shadows detected as vehicles: the evening sun is low behind the
+camera on the right, so every vehicle casts a shadow to its left about as large as
+itself, and trucks drag long shadows over the hard shoulder. Why the SPEC 5 HSV test
+misses them, measured on hand-marked shadow and vehicle areas at 4:36 and 5:01:
+
+- On the lanes it catches about half of a shadow (49% under the truck at 5:01). The
+  sunlit road is warm (saturation 0.38) while the shadow is lit by the blue sky, and 46%
+  of shadow pixels change saturation by more than `shadow_hs_tol`. A one-sided
+  saturation test does not help: these shadows become more saturated, not less.
+- On the hard shoulder it catches 8%: that asphalt is nearly colourless (saturation
+  0.12), so hue is noise and 53% of shadow pixels fail the hue test.
+- The cleanup then puts much of it back. At 5:01 the raw foreground had 11,475 pixels
+  and the shadow test removed 2,107, yet the final mask had 12,624: the leftover
+  shadow pixels are joined to the vehicle by the closing and the hole filling.
+- Two alternatives fail here. A colour-direction test everywhere (the pixel is the
+  road's colour, darker; Horprasert et al. 1999) catches 82% of both shadows but also
+  20-35% of dark vehicle pixels and removed the shaded side of a blue truck. Texture
+  agreement between frame and background (local correlation) cannot separate them:
+  the asphalt varies by only 1-2 grey levels.
+
+`shadowRegions` (called from `processFrame` when `foreground.shadow_regions` is on,
+Setup: "Remove whole shadow regions") treats shadows as regions in four steps: the
+colour-direction test only where the road is nearly colourless (saturation below 0.2)
+and only for regions at least ten minimum blob areas large; shadow regions made solid
+(closing, majority filter, up to 5 px of growth) through pixels that are darker than
+the road and roughly its colour; shadow-coloured pixels with vehicle pixels both above
+and below in their column (at most 40 px apart near the camera, scaled with distance)
+kept as vehicle, which keeps a truck's shaded side between its roof and wheels and a
+car's dark windows; and large shadow regions kept out of the mask after `cleanMask`.
+
+On twelve motorway frames (2:00-7:35 and 20:30) occupancy falls by 10-20% (15.0% to
+12.5% at 4:36, 17.3% to 14.7% at 5:01), all of it shadow: the long shadow on the hard
+shoulder at 4:36 shrinks to a small piece, the truck at 5:01 ends at its wheels, and
+cars lose the shadow on their left. Vehicle counting is unchanged (39 of 39 crossings
+on 1:40-2:00). It costs about 9 ms a frame. What it does not do: a dark car can lose
+part of its lower edge where it touches its own shadow, and shadows on the grass verge
+stay (grass in shade changes hue), so keep the road area on the asphalt. With it on,
+check the LOW / HIGH limits again; occupancy reads lower.
+
 ### Known limitations (to check on real footage)
 
 - **Camera sway makes thin static objects look like foreground, and the error locks
@@ -935,7 +1093,9 @@ not retuned; the median runs slightly below the mean, so check them on labelled 
   comparing); see "Detection improvements after M7".
 
 - **Touching vehicles merge.** Closing with radius 5 joins vehicles less than about
-  10 px apart into one blob, so `blob_count` undercounts in dense traffic. Occupancy
+  10 px apart into one blob, so `blob_count` undercounts in dense traffic (the count
+  line is not affected as much: vehicles are counted one by one where they are large
+  and apart, see "Camera calibration, vehicle counting and speed"). Occupancy
   (pixel area) is not affected by the merge itself, but closing also fills the gaps
   between vehicles, which raises occupancy slightly in queues.
 - **Fixed pixel radii.** `open_radius` and `close_radius` are in processed pixels, so
@@ -947,7 +1107,8 @@ not retuned; the median runs slightly below the mean, so check them on labelled 
   brightness is between `shadow_v_lo` and `shadow_v_hi` of the road has the same hue
   and saturation as a shadow, so the HSV test cannot tell them apart. Vehicles darker
   than `shadow_v_lo` (0.4) times the road are kept. Hue is also unreliable at low
-  saturation. Measure this on real clips in the ablation (SPEC 10).
+  saturation. Measure this on real clips in the ablation (SPEC 10). The
+  `foreground.edge_cue` extension keeps shadow-like regions with texture inside.
 - **Automatic reset during a real jam.** If a jam covers more than 80% of the ROI for
   2 s, the background is rebuilt with stopped vehicles in it. Gaps between vehicles
   usually keep occupancy below that, but this needs checking on heavy-traffic footage.

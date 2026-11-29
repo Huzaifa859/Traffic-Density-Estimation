@@ -46,7 +46,8 @@ s = struct( ...
     'video_t', NaN, ...           % NaN is written as null
     'video_duration', NaN, ...
     'overlay', true, ...
-    'zones', []);                 % [{name, occupancy_raw, occupancy_smooth, label}] with cfg.zones
+    'zones', [], ...              % [{name, occupancy_raw, occupancy_smooth, label}] with cfg.zones
+    'traffic', []);               % trafficStatus with cfg.counting
 names = fieldnames(fields);
 for i = 1:numel(names)
     if ~isfield(s, names{i})

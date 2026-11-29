@@ -25,7 +25,7 @@ HISTORY_MIN_GAP_S = 1.0    # history.csv is re-read at most once a second
 STALE_AFTER_S = 5          # SPEC 7.1: "Backend not responding" after this
 ACTIVE_STATES = ("starting", "bootstrapping", "running", "paused")
 VALUE_KEYS = ("frame_idx", "fps", "occupancy_raw", "occupancy_smooth", "label", "blob_count",
-              "bg_age_s", "video_t", "video_duration", "overlay", "zones")
+              "bg_age_s", "video_t", "video_duration", "overlay", "zones", "traffic")
 
 
 def exit_text(code: int | None) -> str:

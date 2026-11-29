@@ -34,6 +34,11 @@ function [bg, src] = buildBackground(src, cfg, roi, onProgress)
 %   gray is single rather than the SPEC's uint8 so that the running-average
 %   update in updateBackground is not rounded away (see README).
 
+% Smallest per-pixel variance (gray levels^2): JPEG-quantized, median-
+% filtered pixels can have a MAD of 0, and a zero variance would make every
+% change foreground. Not a tunable: adaptive_floor bounds the threshold too.
+MIN_VAR = 1;
+
 if nargin < 4 || isempty(onProgress)
     onProgress = @(p) [];
 end
@@ -106,6 +111,12 @@ end
 
 bg.gray = single(median(grays(:, :, 1:count), 3));
 bg.rgb = single(median(rgbs(:, :, :, 1:count), 4));
+% Per-pixel noise (extension foreground.model = 'adaptive', README): a
+% robust variance from the median absolute deviation of the samples, so the
+% vehicles that passed during the bootstrap do not inflate it. 1.4826 makes
+% the MAD estimate a standard deviation for Gaussian noise.
+mad = median(abs(single(grays(:, :, 1:count)) - bg.gray), 3);
+bg.var = max((1.4826 * mad) .^ 2, MIN_VAR);
 bg.nFrames = count;
 bg.requestedFrames = n;
 bg.builtAt = posixtime(datetime('now'));

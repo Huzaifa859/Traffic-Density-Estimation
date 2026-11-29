@@ -31,7 +31,8 @@ DEFAULTS: dict = {
     "foreground": {"thresh_floor": 25, "use_otsu": True,
                    "shadow_suppression": True, "shadow_v_lo": 0.4, "shadow_v_hi": 0.95,
                    "shadow_hs_tol": 0.1, "hysteresis_threshold": False,
-                   "hysteresis_max_px": 4},
+                   "hysteresis_max_px": 4, "model": "global", "sigma_k": 4, "adaptive_floor": 12,
+                   "edge_cue": False, "edge_thresh": 25, "shadow_regions": False},
     "morphology": {"open_radius": 2, "close_radius": 5, "fill_holes": True, "reconstruct_open": False,
                    "distance_scaling": False},
     "blobs": {"min_area_frac": 0.002, "connectivity": 8},
@@ -40,6 +41,9 @@ DEFAULTS: dict = {
     "perspective": {"enabled": False, "far_weight": 3.0},
     "zones": {"enabled": False, "divider_x": [0.5, 0.5], "divider_y": [0.3, 1.0],
               "names": ["Left side", "Right side"]},
+    "calibration": {"enabled": False, "x": [0.40, 0.60, 0.55, 0.45], "y": [0.90, 0.90, 0.65, 0.65],
+                    "width_m": 3.5, "length_m": 9.0, "max_distance_m": 150, "height_correction": True},
+    "counting": {"enabled": False, "line_x": [0.1, 0.9], "line_y": [0.8, 0.8], "split_depth_px": 0},
     "output": {"jpeg_quality": 85, "history_every_s": 1},
     "run": {"id": "20261128_143000"},
 }
@@ -55,10 +59,27 @@ EXTENSIONS = {("preprocess", "stabilize"): False,
               ("zones", "divider_x"): [0.5, 0.5],
               ("zones", "divider_y"): [0.3, 1.0],
               ("zones", "names"): ["Left side", "Right side"],
+              ("calibration", "enabled"): False,
+              ("calibration", "x"): [0.40, 0.60, 0.55, 0.45],
+              ("calibration", "y"): [0.90, 0.90, 0.65, 0.65],
+              ("calibration", "width_m"): 3.5,
+              ("calibration", "length_m"): 9.0,
+              ("calibration", "max_distance_m"): 150,
+              ("calibration", "height_correction"): True,
+              ("counting", "enabled"): False,
+              ("counting", "line_x"): [0.1, 0.9],
+              ("counting", "line_y"): [0.8, 0.8],
+              ("counting", "split_depth_px"): 0,
               ("background", "alpha_fg"): 0,
               ("background", "seek_rebuild_s"): 60,
               ("foreground", "hysteresis_threshold"): False,
               ("foreground", "hysteresis_max_px"): 4,
+              ("foreground", "model"): "global",
+              ("foreground", "sigma_k"): 4,
+              ("foreground", "adaptive_floor"): 12,
+              ("foreground", "edge_cue"): False,
+              ("foreground", "edge_thresh"): 25,
+              ("foreground", "shadow_regions"): False,
               ("morphology", "reconstruct_open"): False}
 
 CONTRAST_MODES = ("none", "imadjust_fixed", "adapthisteq", "histeq")
@@ -114,9 +135,27 @@ PARAMS: tuple[Param, ...] = (
           help="Live Monitor playback controls: after a jump in the video longer than this, the background "
                "is learned again (about 25 s of video), because the light may have changed. Shorter jumps "
                "keep it; it adapts within seconds."),
+    Param("foreground", "model", "Threshold model", "choice", choices=("global", "adaptive"),
+          help="Global = SPEC: one threshold for the whole road (Otsu with a floor). Adaptive: every pixel "
+               "gets its own threshold from how much it varies when no vehicle is there, so dark cars on "
+               "steady asphalt show up while flickering edges stay quiet."),
+    Param("foreground", "sigma_k", "Adaptive: threshold in noise units", "float", 1, 10, 0.5,
+          help="A pixel is foreground when it differs from the background by more than this many times its own "
+               "noise. Lower finds fainter vehicles and more noise."),
+    Param("foreground", "adaptive_floor", "Adaptive: lowest threshold (gray levels)", "int", 0, 60, 1,
+          help="No pixel's threshold goes below this, however steady it is."),
+    Param("foreground", "edge_cue", "Use new edges", "bool",
+          help="Edges that the background does not have mark vehicles too, and a shadow-like region with many "
+               "of them inside (windows, outline) is kept as a dark vehicle instead of removed as shadow."),
+    Param("foreground", "edge_thresh", "New edge strength (gray levels)", "int", 5, 100, 1,
+          help="How much stronger than the background's an edge must be to count as new."),
     Param("foreground", "thresh_floor", "Threshold floor (gray levels)", "int", 0, 255, 1),
     Param("foreground", "use_otsu", "Use Otsu threshold", "bool"),
     Param("foreground", "shadow_suppression", "Shadow suppression", "bool"),
+    Param("foreground", "shadow_regions", "Remove whole shadow regions", "bool",
+          help="For low sun, when shadows are as large as the vehicles. Finds shadows as regions, also on grey "
+               "road where the hue test fails, keeps dark parts that sit between parts of a vehicle (a shaded "
+               "truck side, windows), and stops the cleanup from filling large shadows back in."),
     Param("foreground", "shadow_v_lo", "Shadow brightness ratio, low", "float", 0, 1, 0.01),
     Param("foreground", "shadow_v_hi", "Shadow brightness ratio, high", "float", 0, 1, 0.01),
     Param("foreground", "shadow_hs_tol", "Shadow hue/saturation tolerance", "float", 0, 1, 0.01),
@@ -239,6 +278,44 @@ def validate(cfg: dict) -> list[str]:
             problems.append("The two divider points must differ.")
         if len(names) != 2 or not all(isinstance(n, str) and n.strip() for n in names):
             problems.append("Give both zones a name.")
+    problems += calibration_problems(cfg.get("calibration") or {})
+    c = cfg.get("counting") or {}
+    xs, ys = list(c.get("line_x", [])), list(c.get("line_y", []))
+    if len(xs) != 2 or len(ys) != 2 or not all(_num(v) and 0 <= v <= 1 for v in xs + ys):
+        problems.append("The count line needs two points inside the image.")
+    elif math.hypot(xs[1] - xs[0], ys[1] - ys[0]) < 1e-6:
+        problems.append("The two points of the count line must differ.")
+    if not isinstance(c.get("enabled", False), bool):
+        problems.append("counting.enabled must be true or false.")
+    d = c.get("split_depth_px", 0)
+    if not _num(d) or not 0 <= d <= 50:
+        problems.append("counting.split_depth_px must be between 0 and 50.")
+    return problems
+
+
+def calibration_problems(c: dict) -> list[str]:
+    """The rules of backend/loadConfig.m for the calibration section (checked even when off)."""
+    xs, ys = list(c.get("x", [])), list(c.get("y", []))
+    if len(xs) != 4 or len(ys) != 4 or not all(_num(v) and 0 <= v <= 1 for v in xs + ys):
+        return ["Calibration needs 4 points inside the image."]
+    problems = [] if isinstance(c.get("height_correction", True), bool) else ["height_correction must be true or false."]
+    for key, label, lo, lo_open, hi in (("width_m", "Rectangle width", 0, True, 1000),
+                                        ("length_m", "Rectangle length", 0, True, 1000),
+                                        ("max_distance_m", "Distance limit", 0, False, 10000)):
+        v = c.get(key)
+        if not _num(v) or not math.isfinite(v) or v < lo or (lo_open and v == lo) or v > hi:
+            problems.append(f"{label} must be {'above' if lo_open else 'at least'} {lo} and at most {hi} m.")
+    if roi_area(xs, ys) <= 1e-6:
+        problems.append("The 4 calibration points have no area: drag them to the corners of a road rectangle.")
+        return problems
+    ex = [xs[(i + 1) % 4] - xs[i] for i in range(4)]
+    ey = [ys[(i + 1) % 4] - ys[i] for i in range(4)]
+    z = [ex[i] * ey[(i + 1) % 4] - ey[i] * ex[(i + 1) % 4] for i in range(4)]
+    if not (all(v > 0 for v in z) or all(v < 0 for v in z)):
+        problems.append("The calibration points must be the rectangle's corners in order "
+                        "(near-left, near-right, far-right, far-left) without crossing edges.")
+    elif (ys[0] + ys[1]) / 2 <= (ys[2] + ys[3]) / 2:
+        problems.append("Calibration points 1 and 2 are the near edge and must be lower in the image than 3 and 4.")
     return problems
 
 

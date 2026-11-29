@@ -58,7 +58,13 @@ d.foreground = struct('thresh_floor', 25, 'use_otsu', true, ...
     'shadow_suppression', true, 'shadow_v_lo', 0.4, 'shadow_v_hi', 0.95, ...
     'shadow_hs_tol', 0.1, ...
     'hysteresis_threshold', false, ...   % extension (README); false = SPEC behaviour
-    'hysteresis_max_px', 4);             % growth limit for the extension; 0 = unlimited
+    'hysteresis_max_px', 4, ...          % growth limit for the extension; 0 = unlimited
+    'model', 'global', ...               % extension (README): 'global' = SPEC 5, or 'adaptive'
+    'sigma_k', 4, ...                    % adaptive: threshold = sigma_k * per-pixel noise
+    'adaptive_floor', 12, ...            % adaptive: lowest threshold (gray levels)
+    'edge_cue', false, ...               % extension (README); false = SPEC behaviour
+    'edge_thresh', 25, ...               % new-edge strength (gray levels per pixel)
+    'shadow_regions', false);            % extension (README, shadowRegions); false = SPEC behaviour
 d.morphology = struct('open_radius', 2, 'close_radius', 5, 'fill_holes', true, ...
     'reconstruct_open', false, ...    % extension (README); false = SPEC behaviour
     'distance_scaling', false);       % extension (README); false = SPEC behaviour
@@ -67,11 +73,26 @@ d.density    = struct('low_max', 15, 'high_min', 30, 'hysteresis', 3, ...
     'min_dwell_s', 3, 'smooth_window_s', 5, ...
     'smooth_method', 'mean');         % extension (README): 'mean' = SPEC 5.2, or 'median'
 d.perspective = struct('enabled', false, 'far_weight', 3.0);
+% Extension (README): camera calibration. Four image points (fractions,
+% order near-left, near-right, far-right, far-left) mark a rectangle on the
+% road surface, width_m across and length_m along the road (for example one
+% lane between two lane-line dashes). Occupancy is then the share of road
+% area in square metres, and road beyond max_distance_m (0 = no limit) is
+% left out. Off by default (SPEC behaviour); overrides perspective.
+d.calibration = struct('enabled', false, ...
+    'x', [0.40; 0.60; 0.55; 0.45], 'y', [0.90; 0.90; 0.65; 0.65], ...
+    'width_m', 3.5, 'length_m', 9.0, 'max_distance_m', 150, ...
+    'height_correction', true);   % count the road vehicles stand on (groundMap footprint)
 % Extension (README): split the road area into two zones (for example the
 % two directions) along a divider line, each with its own occupancy and
 % label. Off by default (one zone, SPEC behaviour).
 d.zones      = struct('enabled', false, 'divider_x', [0.5; 0.5], 'divider_y', [0.3; 1.0], ...
     'names', {{'Left side'; 'Right side'}});
+% Extension (README): follow vehicles from frame to frame, count them where
+% they cross a line across the road, and with calibration measure their
+% speed (km/h) and the density (vehicles per km). Off by default.
+d.counting   = struct('enabled', false, 'line_x', [0.1; 0.9], 'line_y', [0.8; 0.8], ...
+    'split_depth_px', 0);         % watershed depth for splitting touching vehicles; 0 = off (README)
 d.output     = struct('jpeg_quality', 85, 'history_every_s', 1);
 d.run        = struct('id', '20261128_143000');
 end
@@ -176,6 +197,12 @@ if lo >= hi
         'must be smaller than foreground.shadow_v_hi (%g), got %g', hi, lo);
 end
 numField(cfg, 'foreground.shadow_hs_tol', 'min', 0, 'max', 1);
+cfg.foreground.model = strField(cfg, 'foreground.model', {'global', 'adaptive'});
+numField(cfg, 'foreground.sigma_k', 'min', 0.5, 'max', 20);
+numField(cfg, 'foreground.adaptive_floor', 'min', 0, 'max', 255);
+boolField(cfg, 'foreground.edge_cue');
+boolField(cfg, 'foreground.shadow_regions');
+numField(cfg, 'foreground.edge_thresh', 'min', 1, 'max', 255);
 
 % morphology
 numField(cfg, 'morphology.open_radius', 'integer', true, 'min', 0);
@@ -207,6 +234,22 @@ cfg.density.smooth_method = strField(cfg, 'density.smooth_method', {'mean', 'med
 boolField(cfg, 'perspective.enabled');
 numField(cfg, 'perspective.far_weight', 'min', 1);
 
+% calibration
+boolField(cfg, 'calibration.enabled');
+cfg.calibration.x = roiVector(cfg, 'calibration.x');
+cfg.calibration.y = roiVector(cfg, 'calibration.y');
+if numel(cfg.calibration.x) ~= 4 || numel(cfg.calibration.y) ~= 4
+    cfgError('badValue', 'calibration', 'needs exactly 4 points (x and y with 4 values each)');
+end
+numField(cfg, 'calibration.width_m', 'min', 0, 'minOpen', true, 'max', 1000);
+numField(cfg, 'calibration.length_m', 'min', 0, 'minOpen', true, 'max', 1000);
+numField(cfg, 'calibration.max_distance_m', 'min', 0, 'max', 10000);
+boolField(cfg, 'calibration.height_correction');
+problem = calibrationProblem(cfg.calibration.x, cfg.calibration.y);
+if ~isempty(problem)
+    cfgError('badValue', 'calibration', '%s', problem);
+end
+
 % zones
 boolField(cfg, 'zones.enabled');
 cfg.zones.divider_x = roiVector(cfg, 'zones.divider_x');
@@ -225,6 +268,19 @@ if ~iscellstr(names) || numel(names) ~= 2 || any(cellfun(@(n) isempty(strtrim(n)
 end
 cfg.zones.names = reshape(names, [], 1);
 
+% counting
+boolField(cfg, 'counting.enabled');
+cfg.counting.line_x = roiVector(cfg, 'counting.line_x');
+cfg.counting.line_y = roiVector(cfg, 'counting.line_y');
+if numel(cfg.counting.line_x) ~= 2 || numel(cfg.counting.line_y) ~= 2
+    cfgError('badValue', 'counting', 'the count line needs exactly 2 points (line_x and line_y with 2 values each)');
+end
+% Numerical tolerance, not a tunable.
+if hypot(diff(cfg.counting.line_x), diff(cfg.counting.line_y)) <= sqrt(eps)
+    cfgError('badValue', 'counting', 'the two points of the count line must differ');
+end
+numField(cfg, 'counting.split_depth_px', 'min', 0, 'max', 50);
+
 % output
 numField(cfg, 'output.jpeg_quality', 'integer', true, 'min', 0, 'max', 100);
 numField(cfg, 'output.history_every_s', 'min', 0, 'minOpen', true);
@@ -236,6 +292,29 @@ if isempty(regexp(id, '^[A-Za-z0-9_-]+$', 'once'))
         'must be non-empty and use only letters, digits, "_" and "-" (it names a folder), got "%s"', id);
 end
 cfg.run.id = id;
+end
+
+% -------------------------------------------------------------------------
+function msg = calibrationProblem(x, y)
+% The four points are a road rectangle seen in perspective: a convex
+% quadrilateral, corners in order, with the near edge (points 1-2) lower
+% in the image than the far edge (points 3-4). '' when they are usable.
+msg = '';
+% Numerical tolerance, not a tunable.
+if polyarea(x, y) <= 1e-6
+    msg = 'the 4 points have (almost) no area; drag them to the corners of a road rectangle';
+    return
+end
+e = [x([2 3 4 1]) - x, y([2 3 4 1]) - y];             % edge vectors
+z = e(:, 1) .* e([2 3 4 1], 2) - e(:, 2) .* e([2 3 4 1], 1);
+if ~(all(z > 0) || all(z < 0))
+    msg = ['the 4 points must be the corners of the rectangle in order ' ...
+        '(near-left, near-right, far-right, far-left) without crossing edges'];
+    return
+end
+if mean(y(1:2)) <= mean(y(3:4))
+    msg = 'points 1 and 2 are the near edge and must be lower in the image than points 3 and 4';
+end
 end
 
 % -------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { NavLink, useLocation, useOutlet } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
-import { Activity, ChartSpline, FlaskConical, Moon, PanelLeftClose, PanelLeftOpen, SlidersHorizontal, Sun, Wifi, WifiOff } from "lucide-react";
+import { Activity, ChartSpline, FlaskConical, Moon, Tags, PanelLeftClose, PanelLeftOpen, SlidersHorizontal, Sun, Wifi, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useLive, phaseOf } from "@/lib/live";
@@ -17,6 +17,7 @@ export const NAV = [
   { to: "/setup", label: "Setup", icon: SlidersHorizontal, description: "Source, road area and detection settings" },
   { to: "/analysis", label: "Analysis", icon: ChartSpline, description: "Look back at finished runs" },
   { to: "/evaluation", label: "Evaluation", icon: FlaskConical, description: "Accuracy against labelled windows, threshold sweep and ablation" },
+  { to: "/labels", label: "Labels", icon: Tags, description: "Label 5-second windows of a clip as LOW, MEDIUM or HIGH" },
 ];
 
 export function Logo({ compact }: { compact?: boolean }) {

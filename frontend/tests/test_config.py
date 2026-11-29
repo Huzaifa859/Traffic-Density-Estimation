@@ -29,14 +29,26 @@ class DefaultsTest(unittest.TestCase):
             expected.setdefault(section, {})[key] = value
         self.assertEqual(C.DEFAULTS, expected)
 
+    def test_calibration_rules_match_the_backend(self):
+        cfg = C.defaults()
+        self.assertEqual(C.calibration_problems(cfg["calibration"]), [])
+        c = cfg["calibration"]
+        self.assertIn("in order", " ".join(C.calibration_problems(dict(c, x=[0.4, 0.6, 0.45, 0.55]))))
+        self.assertIn("near edge", " ".join(C.calibration_problems(dict(c, y=[0.65, 0.65, 0.9, 0.9]))))
+        self.assertIn("no area", " ".join(C.calibration_problems(dict(c, y=[0.9] * 4))))
+        self.assertIn("4 points", " ".join(C.calibration_problems(dict(c, x=[0.4, 0.6, 0.5]))))
+        self.assertIn("width", " ".join(C.calibration_problems(dict(c, width_m=0))))
+        self.assertEqual(C.calibration_problems(dict(c, max_distance_m=0)), [], "0 = no limit")
+
     def test_alpha_fg_rule(self):
         cfg = C.defaults()
         cfg["background"].update(alpha=0.005, alpha_fg=0.01)
         self.assertTrue(any("under detections" in p for p in C.validate(cfg)))
 
     def test_every_tunable_has_a_widget(self):
-        # source, roi and zones are edited on the frame in Setup, run is set by the app
-        tunables = {(s, k) for s, d in C.DEFAULTS.items() if s not in ("source", "roi", "zones", "run") for k in d}
+        # source, roi, zones and calibration are edited on the frame in Setup, run is set by the app
+        on_frame = ("source", "roi", "zones", "calibration", "counting", "run")
+        tunables = {(s, k) for s, d in C.DEFAULTS.items() if s not in on_frame for k in d}
         widgets = {(p.section, p.key) for p in C.PARAMS}
         self.assertEqual(widgets, tunables)
 

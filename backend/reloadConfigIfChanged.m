@@ -13,11 +13,11 @@ function [newCfg, changed, watch] = reloadConfigIfChanged(cfg, cfgPath, watch, t
 %   changed  fields:
 %     any                any setting differs
 %     needsReopen        source changed: reopen the source and re-bootstrap
-%     needsRebootstrap   source, roi, proc or preprocess changed: rebuild the
-%                        ROI mask, background and state (SPEC 4.1)
-%     needsStateRebuild  morphology, perspective or zones changed: rebuild
-%                        the structuring elements / perspective weights /
-%                        zone masks
+%     needsRebootstrap   source, roi, proc, preprocess or calibration changed:
+%                        rebuild the ROI mask, background and state (SPEC 4.1)
+%     needsStateRebuild  morphology, perspective, zones or counting changed:
+%                        rebuild the structuring elements / perspective
+%                        weights / zone masks / tracker
 %     error              message when the new content was rejected, else ''
 %   Every other section (thresholds, background rates, foreground, blobs,
 %   density, output) applies immediately through newCfg.
@@ -81,10 +81,12 @@ end
 candidate.run = cfg.run;
 changed.needsReopen = ~isequal(candidate.source, cfg.source);
 changed.needsRebootstrap = changed.needsReopen || ~isequal(candidate.roi, cfg.roi) ...
-    || ~isequal(candidate.proc, cfg.proc) || ~isequal(candidate.preprocess, cfg.preprocess);
+    || ~isequal(candidate.proc, cfg.proc) || ~isequal(candidate.preprocess, cfg.preprocess) ...
+    || ~isequal(candidate.calibration, cfg.calibration);   % it changes the road mask
 changed.needsStateRebuild = ~isequal(candidate.morphology, cfg.morphology) ...
     || ~isequal(candidate.perspective, cfg.perspective) ...
-    || ~isequal(candidate.zones, cfg.zones);
+    || ~isequal(candidate.zones, cfg.zones) ...
+    || ~isequal(candidate.counting, cfg.counting);
 changed.any = ~isequal(candidate, cfg);
 
 watch.appliedText = txt;

@@ -18,7 +18,11 @@ interface Props {
   divider?: Pt[] | null;
   onDividerChange?: (pts: Pt[]) => void;
   zoneNames?: string[];
+  /** More lines with two draggable ends, e.g. the count line. */
+  lines?: EditLine[];
 }
+
+export interface EditLine { key: string; points: Pt[]; color: string; label: string; onChange: (pts: Pt[]) => void }
 
 /** The infinite line through a and b clipped to the unit square, or null. */
 function clipLine(a: Pt, b: Pt): [Pt, Pt] | null {
@@ -41,11 +45,12 @@ function clipLine(a: Pt, b: Pt): [Pt, Pt] | null {
  * to move, click a "+" between two corners to insert one, double-click or
  * right-click a corner to delete it, Ctrl+Z to undo.
  */
-export function RoiEditor({ image, points, onChange, onReset, loading, error, divider, onDividerChange, zoneNames }: Props) {
+export function RoiEditor({ image, points, onChange, onReset, loading, error, divider, onDividerChange, zoneNames, lines }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [ratio, setRatio] = useState(16 / 9);
   const [drag, setDrag] = useState<number | null>(null);
   const [dragDiv, setDragDiv] = useState<number | null>(null);
+  const [dragLine, setDragLine] = useState<{ key: string; i: number } | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const undo = useRef<Pt[][]>([]);
 
@@ -91,6 +96,11 @@ export function RoiEditor({ image, points, onChange, onReset, loading, error, di
     setDrag(i);
   };
   const onMove = (e: RPointerEvent) => {
+    if (dragLine) {
+      const l = lines?.find((x) => x.key === dragLine.key);
+      if (l) { const next = l.points.slice(); next[dragLine.i] = toFrac(e); l.onChange(next); }
+      return;
+    }
     if (dragDiv != null && divider && onDividerChange) {
       const next = divider.slice();
       next[dragDiv] = toFrac(e);
@@ -102,7 +112,13 @@ export function RoiEditor({ image, points, onChange, onReset, loading, error, di
     next[drag] = toFrac(e);
     onChange(next);
   };
-  const endDrag = () => { setDrag(null); setDragDiv(null); };
+  const endDrag = () => { setDrag(null); setDragDiv(null); setDragLine(null); };
+  const startLineDrag = (key: string, i: number) => (e: RPointerEvent) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    (e.target as Element).setPointerCapture(e.pointerId);
+    setDragLine({ key, i });
+  };
   const startDividerDrag = (i: number) => (e: RPointerEvent) => {
     e.stopPropagation();
     if (e.button !== 0) return;
@@ -234,6 +250,33 @@ export function RoiEditor({ image, points, onChange, onReset, loading, error, di
             className="absolute z-30 size-5 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-[5px] border-2 border-white bg-medium shadow-[0_2px_10px_rgb(0_0_0/0.5)] active:cursor-grabbing"
             style={{ left: `${p[0] * 100}%`, top: `${p[1] * 100}%` }} aria-label={`Divider point ${i + 1}`} />
         ))}
+
+        {image && lines?.map((l) => {
+          const seg = l.points.length === 2 ? clipLine(l.points[0], l.points[1]) : null;
+          const mid = l.points.length === 2 ? [(l.points[0][0] + l.points[1][0]) / 2, (l.points[0][1] + l.points[1][1]) / 2] : null;
+          return (
+            <div key={l.key}>
+              {seg && (
+                <svg className="pointer-events-none absolute inset-0 z-[15] size-full" viewBox="0 0 1 1" preserveAspectRatio="none">
+                  <line x1={seg[0][0]} y1={seg[0][1]} x2={seg[1][0]} y2={seg[1][1]} stroke={l.color} strokeWidth={2.5}
+                    strokeDasharray="10 5" vectorEffect="non-scaling-stroke" />
+                </svg>
+              )}
+              {mid && (
+                <span className="pointer-events-none absolute z-[16] -translate-x-1/2 -translate-y-[160%] rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md"
+                  style={{ left: `${mid[0] * 100}%`, top: `${mid[1] * 100}%` }}>{l.label}</span>
+              )}
+              {l.points.map((p, i) => (
+                <motion.button key={i} type="button" initial={{ scale: 0 }}
+                  animate={{ scale: dragLine?.key === l.key && dragLine.i === i ? 1.25 : 1 }}
+                  onPointerDown={startLineDrag(l.key, i)}
+                  className="absolute z-30 size-[18px] -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border-[3px] bg-white shadow-[0_2px_10px_rgb(0_0_0/0.5)] active:cursor-grabbing"
+                  style={{ left: `${p[0] * 100}%`, top: `${p[1] * 100}%`, borderColor: l.color }}
+                  aria-label={`${l.label} point ${i + 1}`} />
+              ))}
+            </div>
+          );
+        })}
 
         {image && points.length === 0 && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center">

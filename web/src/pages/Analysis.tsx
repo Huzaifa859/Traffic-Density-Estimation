@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { useQuery } from "@tanstack/react-query";
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from "recharts";
-import { ChartSpline, Clock, Download, FileVideo, FlaskConical, Gauge, Radio, TrendingUp } from "lucide-react";
+import { CarFront, ChartSpline, Clock, Download, FileVideo, FlaskConical, Gauge, Radio, TrendingUp } from "lucide-react";
 import { api } from "@/lib/api";
 import { fmtPct, fmtRunId, fmtTime, fileName, niceTicks } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -115,9 +115,65 @@ function RunView({ id }: { id: string }) {
               description="Shaded bands are this run's LOW, MEDIUM and HIGH ranges. The label also uses hysteresis and the minimum time between changes." />
             <CardBody className="pt-3"><RunChart series={series} time={time} low={run.low_max} high={run.high_min} /></CardBody>
           </Card>
+          {summary.traffic && (
+            <>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                <Stat label="Vehicles counted" icon={<CarFront />} value={summary.traffic.counted.toLocaleString()} />
+                <Stat label="Peak flow" icon={<TrendingUp />} value={summary.traffic.peak_flow != null ? `${Math.round(summary.traffic.peak_flow)} /min` : "-"} />
+                <Stat label="Mean speed" icon={<Gauge />} value={summary.traffic.mean_speed != null ? `${Math.round(summary.traffic.mean_speed)} km/h` : "-"}
+                  hint={summary.traffic.mean_speed == null ? "Needs the camera calibration" : undefined} />
+                <Stat label="Mean density" icon={<ChartSpline />} value={summary.traffic.mean_density != null ? `${Math.round(summary.traffic.mean_density)} /km` : "-"}
+                  hint={summary.traffic.mean_density == null ? "Needs the camera calibration" : undefined} />
+              </div>
+              <Card>
+                <CardHeader icon={<CarFront />} title="Flow and speed over time"
+                  description="Vehicles crossing the count line per minute (last minute), and the mean speed of those crossings." />
+                <CardBody className="pt-3"><TrafficChart series={series} time={time} /></CardBody>
+              </Card>
+            </>
+          )}
         </>
       )}
     </motion.div>
+  );
+}
+
+function TrafficChart({ series, time }: { series: RunDetail["series"]; time: RunDetail["time"] }) {
+  const data = useMemo(() => series.map((p) => ({ ...p, x: time === "t_s" ? Number(p.t) : new Date(String(p.t)).getTime() })), [series, time]);
+  const hasSpeed = data.some((d) => d.speed != null);
+  const fmtX = (v: number) => time === "t_s" ? fmtTime(v) : new Date(v).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return (
+    <div className="space-y-2">
+    <div className="flex gap-4 text-[12px] text-muted-foreground">
+      <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded-full bg-brand-from" />Flow (vehicles per minute)</span>
+      {hasSpeed && <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded-full bg-brand-to" />Speed (km/h)</span>}
+    </div>
+    <div className="h-[280px]">
+      <ResponsiveContainer width="100%" height="100%">
+        <ComposedChart data={data} margin={{ top: 8, right: hasSpeed ? 4 : 12, left: -12, bottom: 0 }}>
+          <CartesianGrid stroke="var(--border)" vertical={false} />
+          <XAxis dataKey="x" type="number" domain={["dataMin", "dataMax"]} tickLine={false} axisLine={false} minTickGap={70}
+            tick={{ fill: "var(--muted-foreground)", fontSize: 11 }} tickFormatter={fmtX} />
+          <YAxis yAxisId="flow" tickLine={false} axisLine={false} width={44} tick={{ fill: "var(--muted-foreground)", fontSize: 11 }} tickFormatter={(v) => `${v}`} />
+          {hasSpeed && <YAxis yAxisId="speed" orientation="right" tickLine={false} axisLine={false} width={64}
+            tick={{ fill: "var(--muted-foreground)", fontSize: 11 }} tickFormatter={(v) => `${v} km/h`} />}
+          <RTooltip cursor={{ stroke: "var(--border-strong)" }} content={({ active, payload }) => {
+            if (!active || !payload?.length) return null;
+            const p = payload[0].payload as (typeof data)[number];
+            return (
+              <div className="rounded-lg border border-border-strong bg-card px-3 py-2 text-[12px] shadow-xl">
+                <div className="text-muted-foreground">{time === "t_s" ? `Video ${fmtTime(p.x)}` : new Date(p.x).toLocaleTimeString()}</div>
+                <div className="mt-1">Flow <b className="tabular">{p.flow != null ? `${Math.round(p.flow)} /min` : "-"}</b></div>
+                {hasSpeed && <div>Speed <b className="tabular">{p.speed != null ? `${Math.round(p.speed)} km/h` : "-"}</b></div>}
+              </div>
+            );
+          }} />
+          <Line yAxisId="flow" type="monotone" dataKey="flow" stroke="var(--brand-from)" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
+          {hasSpeed && <Line yAxisId="speed" type="monotone" dataKey="speed" stroke="var(--brand-to)" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />}
+        </ComposedChart>
+      </ResponsiveContainer>
+    </div>
+    </div>
   );
 }
 

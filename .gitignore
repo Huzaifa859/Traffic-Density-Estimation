@@ -48,3 +48,6 @@ desktop.ini
 .vscode/
 .idea/
 .claude/
+
+# TypeScript incremental build cache
+*.tsbuildinfo

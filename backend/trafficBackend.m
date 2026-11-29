@@ -181,7 +181,8 @@ try
         lastFrameT = toc(runClock);
 
         tNow = toc(runClock);
-        [bg, state, r] = processFrame(frame, bg, roi, state, cfg, tNow);
+        tMedia = videoPosition(src);     % video time for files, NaN (wall clock) live
+        [bg, state, r] = processFrame(frame, bg, roi, state, cfg, tNow, tMedia);
         lastR = struct('rgb', r.rgb, 'fg', r.fg);
 
         frameIdx = frameIdx + 1;
@@ -203,7 +204,7 @@ try
             'occupancy_smooth', r.occS, 'label', r.label, 'blob_count', r.blobs.count, ...
             'bg_age_s', posixtime(datetime('now')) - bg.builtAt, 'progress', 1, ...
             'video_t', videoT, 'video_duration', videoDuration, 'overlay', overlay, ...
-            'zones', {zoneCells(r)});
+            'zones', {zoneCells(r)}, 'traffic', trafficStatus(r, size(r.fg)));
     end
     writeStatus(sharedDir, runId, finalState, lastValues);
 catch e
@@ -266,7 +267,9 @@ elseif changed.needsStateRebuild
     state.se = fresh.se;
     state.occ = fresh.occ;
     state.scale = fresh.scale;
+    state.ground = fresh.ground;
     state.zones = fresh.zones;
+    state.trk = fresh.trk;
 end
 end
 

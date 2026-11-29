@@ -18,6 +18,20 @@ export interface Status {
   video_duration?: number | null;
   overlay?: boolean;
   zones?: ZoneValue[] | null;
+  traffic?: TrafficValue | null;
+}
+
+export interface TrackValue { id: number; x: number; y: number; w: number; h: number; kmh: number | null; counted: boolean }
+
+export interface TrafficValue {
+  counted: number;
+  towards: number;
+  away: number;
+  flow_per_min: number | null;
+  speed_kmh: number | null;
+  density_per_km: number | null;
+  in_view: number;
+  tracks: TrackValue[];
 }
 
 export interface ZoneValue { name: string; occupancy_raw: number; occupancy_smooth: number; label: Label | "" }
@@ -34,6 +48,7 @@ export interface Values {
   video_duration: number | null;
   overlay: boolean | null;
   zones: ZoneValue[] | null;
+  traffic: TrafficValue | null;
 }
 
 export interface Job {
@@ -98,8 +113,11 @@ export interface Video { path: string; name: string; size_mb: number; has_settin
 export interface RunMeta { id: string; name: string; kind: "eval" | "history"; mode: string; current: boolean; mtime: number; source: string; low_max: number; high_min: number }
 export interface RunDetail {
   run: RunMeta;
-  summary: { duration_s: number; mean_occupancy: number; peak_occupancy: number; share: Record<Label, number>; rows: number } | null;
-  series: { t: string | number; smooth: number; raw: number | null; label: Label }[];
+  summary: {
+    duration_s: number; mean_occupancy: number; peak_occupancy: number; share: Record<Label, number>; rows: number;
+    traffic: { counted: number; peak_flow: number | null; mean_speed: number | null; mean_density: number | null } | null;
+  } | null;
+  series: { t: string | number; smooth: number; raw: number | null; label: Label; flow: number | null; speed: number | null; density: number | null }[];
   time: "t_s" | "timestamp";
 }
 

@@ -52,7 +52,7 @@ writeStatus(tc.TestData.dir, 'run1', 'bootstrapping', struct('progress', 0.4567)
 s = jsondecode(fileread(fullfile(tc.TestData.dir, 'status.json')));
 tc.verifyEqual(fieldnames(s), {'run_id'; 'state'; 'frame_idx'; 'timestamp'; 'fps'; ...
     'occupancy_raw'; 'occupancy_smooth'; 'label'; 'blob_count'; 'bg_age_s'; 'progress'; 'message'; ...
-    'video_t'; 'video_duration'; 'overlay'; 'zones'});
+    'video_t'; 'video_duration'; 'overlay'; 'zones'; 'traffic'});
 tc.verifyEqual(s.run_id, 'run1');
 tc.verifyEqual(s.state, 'bootstrapping');
 tc.verifyEqual(s.progress, 0.46, 'rounded to 2 decimals');
@@ -146,7 +146,8 @@ for k = 1:8
     state = writeOutputs(tc.TestData.dir, r, bg, roi, makeInfo(k, t), state, cfg);
 end
 lines = strsplit(strtrim(fileread(fullfile(tc.TestData.dir, 'history.csv'))), newline);
-tc.verifyEqual(strtrim(lines{1}), 'timestamp,frame_idx,occupancy_raw,occupancy_smooth,label,blob_count,fps');
+tc.verifyEqual(strtrim(lines{1}), ['timestamp,frame_idx,occupancy_raw,occupancy_smooth,label,blob_count,fps,' ...
+    'vehicles_counted,flow_per_min,speed_kmh,density_per_km']);
 tc.verifyNumElements(lines, 1 + 3, 'rows at t = 0, 1.2 and 2.4 s (each at least 1 s after the last)');
 h = readtable(fullfile(tc.TestData.dir, 'history.csv'), 'TextType', 'string');
 tc.verifyEqual(h.frame_idx', [1 4 7]);

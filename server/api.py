@@ -419,12 +419,26 @@ def run_detail(run_id: str):
         return {"run": run_meta(r), "summary": None, "series": [], "time": time_col}
     summary = M.summarize(df, time_col)
     step = max(1, math.ceil(len(df) / MAX_SERIES_POINTS))
-    cols = [time_col, "occupancy_smooth"] + (["occupancy_raw"] if "occupancy_raw" in df.columns else []) + ["label"]
-    part = df[cols].iloc[::step]
-    series = [{"t": (row[0].isoformat() if hasattr(row[0], "isoformat") else row[0]),
-               "smooth": row[1], "raw": row[2] if "occupancy_raw" in cols else None, "label": row[-1]}
-              for row in part.itertuples(index=False)]
+    part = df.iloc[::step]
+    col = lambda name: part[name] if name in part.columns else pd.Series([None] * len(part), index=part.index)
+    series = [{"t": (t.isoformat() if hasattr(t, "isoformat") else t), "smooth": s, "raw": raw, "label": lab,
+               "flow": flow, "speed": speed, "density": dens}
+              for t, s, raw, lab, flow, speed, dens in zip(
+                  part[time_col], part["occupancy_smooth"], col("occupancy_raw"), part["label"],
+                  col("flow_per_min"), col("speed_kmh"), col("density_per_km"))]
+    summary["traffic"] = traffic_summary(df)
     return plain({"run": run_meta(r), "summary": summary, "series": series, "time": time_col})
+
+
+def traffic_summary(df: pd.DataFrame) -> dict | None:
+    """Vehicle counting results of a run (counting extension), None when it was off."""
+    if "vehicles_counted" not in df.columns or df["vehicles_counted"].notna().sum() == 0:
+        return None
+    num = lambda c: pd.to_numeric(df[c], errors="coerce") if c in df.columns else pd.Series(dtype=float)
+    counted = num("vehicles_counted").dropna()
+    return {"counted": int(counted.max() - counted.min()) if len(counted) > 1 else int(counted.iloc[-1]),
+            "peak_flow": num("flow_per_min").max(), "mean_speed": num("speed_kmh").mean(),
+            "mean_density": num("density_per_km").mean()}
 
 
 @router.get("/runs/{run_id}/csv")

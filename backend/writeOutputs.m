@@ -36,7 +36,15 @@ if ~isequal(size(state.out.roiEdge), size(roi))
 end
 overlay = ~isfield(info, 'overlay') || info.overlay;
 skipped = 0;
-skipped = skipped + skipIfLocked(@() writeAnnotated(sharedDir, r.rgb, r.fg, state.out.roiEdge, overlay, q), ...
+marks = struct('line', [], 'boxes', zeros(0, 4), 'counted', false(0, 1));
+if isfield(r, 'traffic') && ~isempty(r.traffic) && isfield(state, 'trk')
+    marks.line = state.trk.lineMask;
+    if ~isempty(r.traffic.tracks)
+        marks.boxes = vertcat(r.traffic.tracks.bbox);
+        marks.counted = [r.traffic.tracks.counted]';
+    end
+end
+skipped = skipped + skipIfLocked(@() writeAnnotated(sharedDir, r.rgb, r.fg, state.out.roiEdge, overlay, q, marks), ...
     fullfile(sharedDir, 'annotated.jpg'));
 skipped = skipped + skipIfLocked(@() writeJpeg(uint8(r.fg) * 255, fullfile(sharedDir, 'mask.jpg'), q), ...
     fullfile(sharedDir, 'mask.jpg'));
@@ -67,7 +75,8 @@ writeStatus(sharedDir, info.runId, 'running', struct( ...
     'video_t', video.video_t, ...
     'video_duration', video.video_duration, ...
     'overlay', overlay, ...
-    'zones', {zoneList(r)}));   % braces: struct() would otherwise make one struct per zone
+    'zones', {zoneList(r)}, ...   % braces: struct() would otherwise make one struct per zone
+    'traffic', trafficStatus(r, size(r.fg))));
 
 if info.tNow - state.out.lastHistoryT >= cfg.output.history_every_s
     appendHistory(fullfile(sharedDir, 'history.csv'), ~state.out.historyStarted, info, r);
@@ -84,6 +93,15 @@ if ~isfield(r, 'zones') || isempty(r.zones)
     z = [];
 else
     z = num2cell(r.zones);
+end
+end
+
+function s = num(v, digits)
+% A number for the CSV, empty for NaN (pandas reads it as missing).
+if isnan(v)
+    s = '';
+else
+    s = sprintf('%.*f', digits, v);
 end
 end
 
@@ -121,9 +139,15 @@ if fid < 0
 end
 closer = onCleanup(@() fclose(fid));
 if startNew
-    fprintf(fid, 'timestamp,frame_idx,occupancy_raw,occupancy_smooth,label,blob_count,fps\n');
+    fprintf(fid, ['timestamp,frame_idx,occupancy_raw,occupancy_smooth,label,blob_count,fps,' ...
+        'vehicles_counted,flow_per_min,speed_kmh,density_per_km\n']);
 end
-fprintf(fid, '%s,%d,%.2f,%.2f,%s,%d,%.2f\n', ...
+t = struct('counted', NaN, 'flow_per_min', NaN, 'speed_kmh', NaN, 'density_per_km', NaN);
+if isfield(r, 'traffic') && ~isempty(r.traffic)
+    t = r.traffic;
+end
+fprintf(fid, '%s,%d,%.2f,%.2f,%s,%d,%.2f,%s,%s,%s,%s\n', ...
     char(datetime('now', 'Format', 'yyyy-MM-dd''T''HH:mm:ss')), ...
-    info.frameIdx, r.occ, r.occS, r.label, r.blobs.count, info.fps);
+    info.frameIdx, r.occ, r.occS, r.label, r.blobs.count, info.fps, ...
+    num(t.counted, 0), num(t.flow_per_min, 1), num(t.speed_kmh, 1), num(t.density_per_km, 1));
 end

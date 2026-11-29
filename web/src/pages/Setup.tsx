@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, Check, Clapperboard, FolderOpen, Link2, Loader2, Map as MapIcon, Radio, RotateCcw, Save, SlidersHorizontal, Undo, Video as VideoIcon } from "lucide-react";
+import { Camera, Check, Clapperboard, FolderOpen, Link2, Loader2, Map as MapIcon, Radio, RotateCcw, Ruler, Save, SlidersHorizontal, Undo, Video as VideoIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useLive } from "@/lib/live";
@@ -14,6 +14,8 @@ import { Accordion, AccordionItem, Select, Switch } from "@/components/ui/contro
 import { Banner, EmptyState } from "@/components/ui/status";
 import { RoiEditor, type Pt } from "@/components/RoiEditor";
 import { ParamField } from "@/components/ParamField";
+import { CalibrationEditor, TopDownView, useImageAspect, useRoadGeometry, type Calibration } from "@/components/CalibrationEditor";
+import { calibrationProblem, type P2 } from "@/lib/homography";
 
 interface ConfigResponse { config: Config; problems: string[]; kind: string; saved: boolean }
 
@@ -178,10 +180,21 @@ export default function Setup() {
                   onReset={() => update((c) => { c.roi = clone(saved.roi); })}
                   divider={draft.zones?.enabled ? draft.zones.divider_x.map((x: number, i: number) => [x, draft.zones.divider_y[i]] as Pt) : null}
                   onDividerChange={(pts) => update((c) => { c.zones.divider_x = pts.map((p) => p[0]); c.zones.divider_y = pts.map((p) => p[1]); })}
-                  zoneNames={draft.zones?.names} />
+                  zoneNames={draft.zones?.names}
+                  lines={draft.counting?.enabled ? [{
+                    key: "count", label: "Count line", color: "var(--brand-to)",
+                    points: draft.counting.line_x.map((x: number, i: number) => [x, draft.counting.line_y[i]] as Pt),
+                    onChange: (pts) => update((c) => { c.counting.line_x = pts.map((p) => p[0]); c.counting.line_y = pts.map((p) => p[1]); }),
+                  }] : []} />
                 <ZonesPanel draft={draft} update={update} />
+                <CountingPanel draft={draft} update={update} />
               </CardBody>
             </Card>
+          </Reveal>
+
+          <Reveal delay={0.08}>
+            <CalibrationPanel draft={draft} update={update} image={image} loading={isFileKind(kind) && !!path}
+              error={isFileKind(kind) ? "Choose a video above." : "Press Grab snapshot to get a frame from the live source."} />
           </Reveal>
         </div>
 
@@ -266,6 +279,178 @@ function ZonesPanel({ draft, update }: { draft: Config; update: (fn: (c: Config)
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+/* =================================================== counting panel */
+function defaultCountLine(c: Config): { x: number[]; y: number[] } {
+  // across the road area, low down where vehicles are large and apart
+  const xs = c.roi.x, ys = c.roi.y;
+  const y = Math.round((Math.min(...ys) + 0.8 * (Math.max(...ys) - Math.min(...ys))) * 10000) / 10000;
+  return { x: [Math.min(...xs), Math.max(...xs)], y: [y, y] };
+}
+
+function CountingPanel({ draft, update }: { draft: Config; update: (fn: (c: Config) => void) => void }) {
+  const c = draft.counting;
+  if (!c) return null;
+  const calibrated = !!draft.calibration?.enabled;
+  return (
+    <div className="mt-3 rounded-xl border bg-surface/40 p-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-medium">Count vehicles</div>
+          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">
+            Follow each vehicle and count it where it crosses the cyan line, towards and away from the camera, with the
+            flow per minute. {calibrated ? "With the camera calibration below it also measures speed (km/h) and density (vehicles per km)."
+              : "Turn on the camera calibration below to also get speed (km/h) and density (vehicles per km)."}{" "}
+            Put the line across the road low in the picture, where vehicles are large and clearly apart.
+          </p>
+        </div>
+        <Switch checked={!!c.enabled} onChange={(on) => update((d) => {
+          d.counting.enabled = on;
+          const factory = JSON.stringify([d.counting.line_x, d.counting.line_y]) === JSON.stringify([[0.1, 0.9], [0.8, 0.8]]);
+          if (on && factory) { const l = defaultCountLine(d); d.counting.line_x = l.x; d.counting.line_y = l.y; }
+        })} />
+      </div>
+      <AnimatePresence initial={false}>
+        {c.enabled && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
+            className="overflow-hidden">
+            <div className="flex justify-end pt-3">
+              <Button variant="ghost" onClick={() => update((d) => { const l = defaultCountLine(d); d.counting.line_x = l.x; d.counting.line_y = l.y; })}>
+                <RotateCcw /> Reset line
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/* ================================================ calibration panel */
+const FACTORY_CALIB = { x: [0.4, 0.6, 0.55, 0.45], y: [0.9, 0.9, 0.65, 0.65] };
+
+function defaultRectangle(c: Config): { x: number[]; y: number[] } {
+  // a small trapezoid in the middle of the road area, near edge low down
+  const xs = c.roi.x, ys = c.roi.y;
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const mid = (x0 + x1) / 2, span = x1 - x0;
+  const r = (v: number) => Math.round(v * 10000) / 10000;
+  const near = y0 + 0.85 * (y1 - y0), far = y0 + 0.6 * (y1 - y0);
+  return { x: [mid - 0.09 * span, mid + 0.09 * span, mid + 0.06 * span, mid - 0.06 * span].map(r), y: [near, near, far, far].map(r) };
+}
+
+function MetresField({ label, hint, value, min, onChange }: {
+  label: string; hint: string; value: number; min: number; onChange: (v: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { if (Number(text) !== value) setText(String(value)); }, [value]);
+  return (
+    <div className="space-y-1.5">
+      <FieldLabel hint={hint}>{label}</FieldLabel>
+      <div className="relative">
+        <Input type="number" inputMode="decimal" min={min} step={0.1} value={text} className="pr-8 tabular"
+          onChange={(e) => { setText(e.target.value); const v = Number(e.target.value); if (e.target.value.trim() !== "" && Number.isFinite(v)) onChange(v); }} />
+        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[12px] text-muted-foreground">m</span>
+      </div>
+    </div>
+  );
+}
+
+const NO_CALIB: Calibration = { enabled: false, x: [], y: [], width_m: 1, length_m: 1, max_distance_m: 0, height_correction: true };
+
+function CalibrationPanel({ draft, update, image, loading, error }: {
+  draft: Config; update: (fn: (c: Config) => void) => void; image: string | null; loading: boolean; error: string;
+}) {
+  const c = draft.calibration as Calibration | undefined;
+  const roi = useMemo(() => toPts(draft), [draft]);
+  const aspect = useImageAspect(image);
+  const geometry = useRoadGeometry(c ?? NO_CALIB, roi, aspect);
+  if (!c) return null;
+  const pts = c.x.map((x, i) => [x, c.y[i]] as P2);
+  const problem = calibrationProblem(pts);
+  const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  return (
+    <Card>
+      <CardHeader icon={<Ruler />} title="Camera calibration"
+        description="Optional. Tell the app how big the road is, so near and far traffic count by real road area."
+        action={<Switch checked={!!c.enabled} onChange={(on) => update((d) => {
+          d.calibration.enabled = on;
+          const factory = JSON.stringify([d.calibration.x, d.calibration.y]) === JSON.stringify([FACTORY_CALIB.x, FACTORY_CALIB.y]);
+          if (on && factory) { const r = defaultRectangle(d); d.calibration.x = r.x; d.calibration.y = r.y; }
+        })} />} />
+      <AnimatePresence initial={false}>
+        {c.enabled ? (
+          <motion.div key="on" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
+            <CardBody className="space-y-4">
+              <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+                Drag the 4 cyan points onto the corners of a rectangle on the road whose size you know, for example one lane
+                from the start of one lane-line dash to the start of the next. <span className="text-foreground/90">1</span> and{" "}
+                <span className="text-foreground/90">2</span> are the edge nearer the camera. The white grid repeats that
+                rectangle over the road: when the calibration is right it runs along the lane lines, and the lane lines in the
+                top-down view are straight and parallel.
+              </p>
+              <CalibrationEditor image={image} roi={roi} calib={c} geometry={geometry} loading={loading} error={error}
+                onChange={(p) => update((d) => { d.calibration.x = p.map((q) => q[0]); d.calibration.y = p.map((q) => q[1]); })} />
+              <div className="grid gap-3 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
+                <MetresField label="Width" min={0.1} value={c.width_m} onChange={(v) => update((d) => { d.calibration.width_m = v; })}
+                  hint="Across the road, from point 1 to point 2. Motorway lanes are usually 3.5 to 3.75 m wide." />
+                <MetresField label="Length" min={0.1} value={c.length_m} onChange={(v) => update((d) => { d.calibration.length_m = v; })}
+                  hint="Along the road, from point 2 to point 3. Lane-line dashes and gaps have fixed lengths for each road type; you can also measure on an online map." />
+                <MetresField label="Distance limit" min={0} value={c.max_distance_m} onChange={(v) => update((d) => { d.calibration.max_distance_m = v; })}
+                  hint="Road farther than this from the nearest part of the road area is left out (0 = no limit). Far away one pixel covers a lot of road, so a little noise there would swing the occupancy." />
+                <Button variant="ghost" onClick={() => update((d) => { const r = defaultRectangle(d); d.calibration.x = r.x; d.calibration.y = r.y; })}>
+                  <RotateCcw /> Reset points
+                </Button>
+              </div>
+              {problem ? <Banner tone="error">{problem}</Banner> : geometry && (
+                <>
+                  <div className="flex flex-wrap gap-2 text-[12px]">
+                    <Badge tone="brand">Road area {fmt(geometry.areaM2)} m²</Badge>
+                    <Badge>Measured length {fmt(geometry.vMax - geometry.vMin)} m</Badge>
+                    <Badge>Width {fmt(geometry.uMax - geometry.uMin)} m</Badge>
+                    {geometry.vFar > geometry.vMax + 1 && <Badge tone="high">{fmt(geometry.vFar - geometry.vMax)} m beyond the limit left out</Badge>}
+                    {geometry.camera
+                      ? <Badge tone="low">Camera about {geometry.camera.heightM.toFixed(1)} m up, {Math.round(geometry.camera.hfovDeg)}° view</Badge>
+                      : <Badge tone="medium">No ordinary camera fits these points</Badge>}
+                  </div>
+                  {!geometry.camera && (
+                    <Banner tone="warning">
+                      These 4 points do not match a normal camera (square pixels, centred lens), so the camera height is unknown and
+                      the height correction is off. Usually a point is slightly off its corner.
+                    </Banner>
+                  )}
+                  <div className="flex items-start justify-between gap-4 rounded-xl border bg-surface/40 p-3.5">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium">Count only the road vehicles stand on</div>
+                      <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                        A vehicle hides road behind it, more the farther it is, so on the road plane a far car looks several
+                        times longer than it is. This scales each part of the road by how much of it a vehicle seen there really
+                        stands on, using the camera height above. Off: every square metre the vehicles cover counts.
+                      </p>
+                    </div>
+                    <Switch checked={!!c.height_correction} onChange={(on) => update((d) => { d.calibration.height_correction = on; })} />
+                  </div>
+                  {geometry.aboveHorizon && (
+                    <Banner tone="warning">Part of the road area is above the horizon of this calibration, so it is left out. Check the 4 points, or end the road area lower.</Banner>
+                  )}
+                  <div className="space-y-1.5">
+                    <div className="text-[12.5px] font-medium">Top-down view <span className="font-normal text-muted-foreground">(near on the left, to scale)</span></div>
+                    <TopDownView image={image} roi={roi} calib={c} geometry={geometry} />
+                  </div>
+                  <p className="text-[12px] leading-relaxed text-muted-foreground">
+                    Occupancy becomes the share of the road surface taken by vehicles, in square metres, and overrides{" "}
+                    <i>Perspective weighting</i>. Its values change (even a jam is well under 100%), so check the LOW and HIGH
+                    limits on the Evaluation page afterwards.
+                  </p>
+                </>
+              )}
+            </CardBody>
+          </motion.div>
+        ) : <div key="off" className="h-5" />}
+      </AnimatePresence>
+    </Card>
   );
 }
 

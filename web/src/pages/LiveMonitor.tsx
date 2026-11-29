@@ -6,7 +6,7 @@ import {
   Area, AreaChart, CartesianGrid, Line, ReferenceLine, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis,
 } from "recharts";
 import {
-  Activity, Boxes, Clock, Eye, EyeOff, Film, Gauge, Layers, Pause, Play, Radio, RefreshCw, RotateCcw, RotateCw,
+  Activity, ArrowDown, ArrowUp, Boxes, Clock, Eye, EyeOff, Film, Gauge, Layers, Pause, Play, Radio, RefreshCw, RotateCcw, RotateCw,
   ScanLine, Square, Timer, Video as VideoIcon, Waves,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -15,7 +15,7 @@ import { useLive, phaseOf } from "@/lib/live";
 import { useAction, useFrame } from "@/lib/hooks";
 import { fmtNum, fmtTime, fileName, niceTicks } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { HistoryRow, LiveState, Video, ZoneValue } from "@/lib/types";
+import type { HistoryRow, LiveState, TrackValue, TrafficValue, Video, ZoneValue } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader, Reveal, Skeleton, Tooltip } from "@/components/ui/primitives";
 import { AnimatedNumber, Progress, Select } from "@/components/ui/controls";
@@ -46,6 +46,7 @@ export default function LiveMonitor() {
         <Reveal delay={0.1} className="space-y-4">
           <DensityLabel label={values?.label} />
           <ZoneCards zones={values?.zones} />
+          <TrafficCard traffic={values?.traffic} />
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Occupancy" icon={<Gauge />} value={<AnimatedNumber value={values?.occupancy_raw} suffix="%" />} hint="This frame" />
             <Stat label="Smoothed" icon={<Waves />} value={<AnimatedNumber value={values?.occupancy_smooth} suffix="%" />} hint="Rolling mean" />
@@ -190,6 +191,7 @@ function VideoStage({ live, fileMode }: { live: LiveState | null; fileMode: bool
   const t = values?.video_t ?? null;
   const d = values?.video_duration ?? null;
   const pending = useRef<{ t: number; at: number } | null>(null);
+  const [aspect, setAspect] = useState(16 / 9);
 
   const seek = (target: number) => {
     const clamped = Math.max(0, d ? Math.min(target, d - 1) : target);
@@ -206,10 +208,13 @@ function VideoStage({ live, fileMode }: { live: LiveState | null; fileMode: bool
     <Card className="group relative overflow-hidden p-0">
       <div className="relative aspect-video w-full bg-black">
         {src ? (
-          <img src={src} alt="Current frame" className="absolute inset-0 size-full object-contain" draggable={false} />
+          <img src={src} alt="Current frame" className="absolute inset-0 size-full object-contain" draggable={false}
+            onLoad={(e) => { const im = e.currentTarget; if (im.naturalWidth) setAspect(im.naturalWidth / im.naturalHeight); }} />
         ) : (
           <Skeleton className="absolute inset-0 rounded-none" />
         )}
+
+        {overlay && values?.traffic?.tracks?.length ? <TrackLabels tracks={values.traffic.tracks} aspect={aspect} /> : null}
 
         {/* top chips */}
         <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between bg-gradient-to-b from-black/55 to-transparent p-3">
@@ -342,6 +347,55 @@ function Panel({ name, title, hint, version }: { name: string; title: string; hi
 
 /* ================================================= zone cards */
 const ZONE_TONE: Record<string, string> = { LOW: "text-low", MEDIUM: "text-medium", HIGH: "text-high" };
+
+/** Speed tags above the tracked vehicles, placed over the letterboxed frame. */
+function TrackLabels({ tracks, aspect }: { tracks: TrackValue[]; aspect: number }) {
+  const box = 16 / 9;   // the stage is aspect-video
+  const w = aspect >= box ? 100 : (aspect / box) * 100;
+  const h = aspect >= box ? (box / aspect) * 100 : 100;
+  return (
+    <div className="pointer-events-none absolute" style={{ left: `${(100 - w) / 2}%`, top: `${(100 - h) / 2}%`, width: `${w}%`, height: `${h}%` }}>
+      {tracks.filter((t) => t.kmh != null).map((t) => (
+        <span key={t.id} className={cn("absolute -translate-y-full whitespace-nowrap rounded px-1 py-px font-mono text-[10px] font-semibold leading-tight",
+          t.counted ? "bg-low/85 text-white" : "bg-black/60 text-white/90")}
+          style={{ left: `${t.x * 100}%`, top: `${t.y * 100}%` }}>
+          {t.kmh} km/h
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function TrafficCard({ traffic }: { traffic?: TrafficValue | null }) {
+  if (!traffic) return null;
+  const rows: [string, React.ReactNode, string][] = [
+    ["Flow", <AnimatedNumber value={traffic.flow_per_min} digits={0} suffix=" /min" />, "Vehicles counted in the last minute"],
+    ["Speed", traffic.speed_kmh != null ? <AnimatedNumber value={traffic.speed_kmh} digits={0} suffix=" km/h" /> : "-",
+      traffic.speed_kmh != null ? "Mean of the last minute's crossings" : "Needs the camera calibration"],
+    ["Density", traffic.density_per_km != null ? <AnimatedNumber value={traffic.density_per_km} digits={0} suffix=" /km" /> : "-",
+      traffic.density_per_km != null ? `${traffic.in_view} vehicles in view` : "Needs the camera calibration"],
+  ];
+  return (
+    <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="rounded-xl border bg-surface/50 p-3.5">
+      <div className="flex items-baseline justify-between gap-3">
+        <div className="text-[12px] font-medium text-muted-foreground">Vehicles counted</div>
+        <div className="text-2xl font-semibold tracking-tight tabular"><AnimatedNumber value={traffic.counted} digits={0} /></div>
+      </div>
+      <div className="mt-1 flex gap-3 text-[12px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1"><ArrowDown className="size-3.5" /> towards <span className="tabular text-foreground">{traffic.towards}</span></span>
+        <span className="inline-flex items-center gap-1"><ArrowUp className="size-3.5" /> away <span className="tabular text-foreground">{traffic.away}</span></span>
+      </div>
+      <dl className="mt-3 grid grid-cols-3 gap-2 border-t pt-3">
+        {rows.map(([k, v, hint]) => (
+          <div key={k} title={hint} className="min-w-0">
+            <dt className="text-[11px] text-muted-foreground">{k}</dt>
+            <dd className="truncate text-[14px] font-semibold tabular">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </motion.div>
+  );
+}
 
 function ZoneCards({ zones }: { zones?: ZoneValue[] | null }) {
   if (!zones || zones.length === 0) return null;

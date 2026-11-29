@@ -6,6 +6,11 @@ function occ = computeOccupancy(fg, roi, state, cfg)
 %   where w is the row-weight matrix precomputed in initState (far_weight at
 %   the top of the ROI bounding box, falling linearly to 1 at the bottom),
 %   so distant vehicles, which look smaller, count more per pixel.
+%     calibration enabled:   100 * sum(w(fg & roi)) / sum(a(roi)) where a
+%                            is the road area of each pixel in m^2 and
+%                            w = a * footprint share (groundMap, extension;
+%                            w = a without calibration.height_correction):
+%                            the share of the road surface vehicles stand on
 %
 %   state.occ must match the current perspective settings; if the config
 %   changed without rebuilding it, error traffic:occupancy:staleState is
@@ -22,16 +27,24 @@ end
 if ~isstruct(state) || ~isfield(state, 'occ')
     error('traffic:occupancy:badState', 'state must come from initState.');
 end
-if state.occ.enabled ~= cfg.perspective.enabled ...
-        || (cfg.perspective.enabled && state.occ.farWeight ~= cfg.perspective.far_weight)
+mode = occupancyMode(cfg);
+built = 'none';
+if isfield(state.occ, 'mode')
+    built = state.occ.mode;
+elseif state.occ.enabled
+    built = 'linear';
+end
+if ~strcmp(built, mode) ...
+        || (strcmp(mode, 'linear') && state.occ.farWeight ~= cfg.perspective.far_weight) ...
+        || (strcmp(mode, 'ground') && ~isequal(state.occ.calibration, cfg.calibration))
     error('traffic:occupancy:staleState', ...
-        'state.occ was built for different perspective settings than the config. Rebuild it after a config change.');
+        'state.occ was built for different perspective or calibration settings than the config. Rebuild it after a config change.');
 end
 
-if cfg.perspective.enabled
+if ~strcmp(mode, 'none')
     if ~isequal(size(state.occ.weights), size(roi))
         error('traffic:occupancy:staleState', ...
-            'Perspective weights are %s but the frame is %s. Rebuild state for the current ROI.', ...
+            'Occupancy weights are %s but the frame is %s. Rebuild state for the current ROI.', ...
             mat2str(size(state.occ.weights)), mat2str(size(roi)));
     end
     occ = 100 * sum(double(state.occ.weights(fg & roi))) / state.occ.weightSum;

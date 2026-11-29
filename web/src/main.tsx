@@ -15,6 +15,7 @@ import LiveMonitor from "@/pages/LiveMonitor";
 const Setup = lazy(() => import("@/pages/Setup"));
 const Analysis = lazy(() => import("@/pages/Analysis"));
 const Evaluation = lazy(() => import("@/pages/Evaluation"));
+const Labels = lazy(() => import("@/pages/Labels"));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1, staleTime: 5_000 } },
@@ -42,6 +43,7 @@ const router = createBrowserRouter([
       { path: "setup", element: lazyPage(Setup) },
       { path: "analysis", element: lazyPage(Analysis) },
       { path: "evaluation", element: lazyPage(Evaluation) },
+      { path: "labels", element: lazyPage(Labels) },
       { path: "*", element: <LiveMonitor /> },
     ],
   },

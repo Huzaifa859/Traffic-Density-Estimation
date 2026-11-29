@@ -1,4 +1,4 @@
-function [fg, blobs] = filterBlobs(fg, roi, cfg)
+function [fg, blobs] = filterBlobs(fg, roi, cfg, scale)
 %FILTERBLOBS Connected components of the mask, small ones removed (docs/SPEC.md 5).
 %   [fg, blobs] = filterBlobs(fg, roi, cfg) labels fg with bwconncomp
 %   (cfg.blobs.connectivity, 4 or 8), measures each component with
@@ -36,7 +36,11 @@ props = regionprops(cc, 'Area', 'BoundingBox', 'Centroid');
 
 area = reshape([props.Area], [], 1);
 if cfg.morphology.distance_scaling && ~isempty(props)
-    s = distanceScale(roi);
+    if nargin >= 4 && ~isempty(scale)
+        s = scale;                  % state.scale (calibrated when calibration is on)
+    else
+        s = distanceScale(roi);
+    end
     cy = reshape(arrayfun(@(p) p.Centroid(2), props), [], 1);
     rows = min(max(round(cy), 1), size(fg, 1));
     keep = area >= max(MIN_BLOB_PX, minArea * s(rows) .^ 2);

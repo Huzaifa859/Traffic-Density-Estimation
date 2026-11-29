@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
+from .labels import router as labels_router
 from .core import REPO
 from .live import hub
 
@@ -25,6 +26,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Traffic Density Estimation", lifespan=lifespan, docs_url="/api/docs",
               openapi_url="/api/openapi.json", redoc_url=None)
 app.include_router(router)
+app.include_router(labels_router)
 
 
 @app.websocket("/api/live")
