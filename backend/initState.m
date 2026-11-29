@@ -12,6 +12,11 @@ function state = initState(cfg, roi)
 %     se.close           strel('disk', morphology.close_radius), [] when 0
 %     se.openRadius      radius se.open was built with
 %     se.closeRadius     radius se.close was built with
+%     se.distanceScaled  morphology.distance_scaling the fields below were built for
+%     se.openRadii       H-by-1 opening radius per row (distance scaling), [] when off
+%     se.closeRadii      H-by-1 closing radius per row (distance scaling), [] when off
+%     se.disks           disks{k} = strel('disk', k) for every radius used
+%     scale              H-by-1 distanceScale(roi), apparent object size per row
 %                        (cleanMask checks these against cfg so a changed
 %                        config cannot silently use stale elements)
 %     bg.overSince       time (s) the ROI foreground fraction first went
@@ -20,6 +25,8 @@ function state = initState(cfg, roi)
 %     bg.resetCount      number of completed recalibrations
 %     bg.lastReset       reason of the last recalibration ('', 'manual', 'auto')
 %     bg.lastAlpha       learning rate used in the last update
+%     prevFg             previous frame's final mask ([] before the first),
+%                        for the brightness compensation (compensateGain)
 %     stab.movedSince    time (s) the camera shift first went above
 %                        preprocess.stabilize_max_px, NaN when below
 %     occ.enabled        perspective.enabled the weights were built for
@@ -32,6 +39,9 @@ function state = initState(cfg, roi)
 %     cls.label          current label, '' before the first one
 %     cls.candidate      label hysteresis alone would give this frame
 %     cls.lastChange     time (s) of the last label change, NaN before the first
+%     zones              1-by-K struct (K = 0 or 2, extension cfg.zones):
+%                        name, mask (part of the ROI), weightSum, cls
+%                        (smoothing/label state like state.cls)
 %     out.historyStarted true once history.csv has been created for this run
 %     out.lastHistoryT   time (s) of the last history.csv row
 %     out.roiEdge        boundarymask(roi), the yellow outline in annotated.jpg
@@ -50,6 +60,19 @@ state.se.openRadius = cfg.morphology.open_radius;
 state.se.closeRadius = cfg.morphology.close_radius;
 state.se.open = diskOrEmpty(state.se.openRadius);
 state.se.close = diskOrEmpty(state.se.closeRadius);
+% Distance-scaled cleanup (extension, README): the radius at each row is
+% the configured radius times how large objects look there.
+state.scale = distanceScale(roi);
+state.se.distanceScaled = cfg.morphology.distance_scaling;
+state.se.openRadii = [];
+state.se.closeRadii = [];
+state.se.disks = {};
+if state.se.distanceScaled
+    state.se.openRadii = round(state.se.openRadius * state.scale);
+    state.se.closeRadii = round(state.se.closeRadius * state.scale);
+    kmax = max([state.se.openRadius, state.se.closeRadius, 1]);
+    state.se.disks = arrayfun(@(k) strel('disk', k), 1:kmax, 'UniformOutput', false);
+end
 state.bg = struct( ...
     'overSince', NaN, ...
     'resetRequested', false, ...
@@ -58,6 +81,7 @@ state.bg = struct( ...
     'lastAlpha', NaN);
 
 state.stab = struct('movedSince', NaN);
+state.prevFg = [];
 
 state.occ.enabled = cfg.perspective.enabled;
 state.occ.farWeight = cfg.perspective.far_weight;
@@ -70,6 +94,17 @@ else
 end
 
 state.cls = struct('t', zeros(0, 1), 'occ', zeros(0, 1), 'label', '', 'candidate', '', 'lastChange', NaN);
+
+masks = zoneMasks(cfg, roi);
+state.zones = struct('name', {}, 'mask', {}, 'weightSum', {}, 'cls', {});
+for k = 1:numel(masks)
+    if state.occ.enabled
+        ws = sum(double(state.occ.weights(masks{k})));
+    else
+        ws = nnz(masks{k});
+    end
+    state.zones(k) = struct('name', cfg.zones.names{k}, 'mask', masks{k}, 'weightSum', ws, 'cls', state.cls);
+end
 
 state.out = struct('historyStarted', false, 'lastHistoryT', -Inf, 'roiEdge', boundarymask(roi), ...
     'skippedWrites', 0);

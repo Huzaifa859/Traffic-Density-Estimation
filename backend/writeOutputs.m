@@ -66,7 +66,8 @@ writeStatus(sharedDir, info.runId, 'running', struct( ...
     'message', message, ...
     'video_t', video.video_t, ...
     'video_duration', video.video_duration, ...
-    'overlay', overlay));
+    'overlay', overlay, ...
+    'zones', {zoneList(r)}));   % braces: struct() would otherwise make one struct per zone
 
 if info.tNow - state.out.lastHistoryT >= cfg.output.history_every_s
     appendHistory(fullfile(sharedDir, 'history.csv'), ~state.out.historyStarted, info, r);
@@ -76,6 +77,16 @@ end
 end
 
 % -------------------------------------------------------------------------
+function z = zoneList(r)
+% status.json "zones": a list even with one zone (jsonencode would write a
+% 1-by-1 struct as an object), [] without zones.
+if ~isfield(r, 'zones') || isempty(r.zones)
+    z = [];
+else
+    z = num2cell(r.zones);
+end
+end
+
 function n = skipIfLocked(writeFn, finalPath)
 % 1 if the file could not be replaced (held open by a reader), else 0.
 n = 0;

@@ -47,6 +47,7 @@ d.roi        = struct('x', [0.10; 0.90; 0.80; 0.20], 'y', [0.50; 0.50; 0.95; 0.9
 d.proc       = struct('width', 640, 'frame_step', 2);
 d.preprocess = struct('median_k', 3, 'contrast', 'adapthisteq', 'blur_sigma', 0, ...
     'stabilize', false, ...           % extension (README); false = SPEC behaviour
+    'gain_compensation', false, ...   % extension (README); false = SPEC behaviour
     'stabilize_max_px', 8);           % largest shift the extension corrects
 d.background = struct('bootstrap_frames', 50, 'bootstrap_interval_s', 0.5, ...
     'alpha', 0.01, 'alpha_slow', 0.002, 'slow_above_occ', 40, ...
@@ -59,11 +60,18 @@ d.foreground = struct('thresh_floor', 25, 'use_otsu', true, ...
     'hysteresis_threshold', false, ...   % extension (README); false = SPEC behaviour
     'hysteresis_max_px', 4);             % growth limit for the extension; 0 = unlimited
 d.morphology = struct('open_radius', 2, 'close_radius', 5, 'fill_holes', true, ...
-    'reconstruct_open', false);       % extension (README); false = SPEC behaviour
+    'reconstruct_open', false, ...    % extension (README); false = SPEC behaviour
+    'distance_scaling', false);       % extension (README); false = SPEC behaviour
 d.blobs      = struct('min_area_frac', 0.002, 'connectivity', 8);
 d.density    = struct('low_max', 15, 'high_min', 30, 'hysteresis', 3, ...
-    'min_dwell_s', 3, 'smooth_window_s', 5);
+    'min_dwell_s', 3, 'smooth_window_s', 5, ...
+    'smooth_method', 'mean');         % extension (README): 'mean' = SPEC 5.2, or 'median'
 d.perspective = struct('enabled', false, 'far_weight', 3.0);
+% Extension (README): split the road area into two zones (for example the
+% two directions) along a divider line, each with its own occupancy and
+% label. Off by default (one zone, SPEC behaviour).
+d.zones      = struct('enabled', false, 'divider_x', [0.5; 0.5], 'divider_y', [0.3; 1.0], ...
+    'names', {{'Left side'; 'Right side'}});
 d.output     = struct('jpeg_quality', 85, 'history_every_s', 1);
 d.run        = struct('id', '20261128_143000');
 end
@@ -130,6 +138,7 @@ if mod(k, 2) ~= 1
 end
 cfg.preprocess.contrast = strField(cfg, 'preprocess.contrast', ...
     {'none', 'imadjust_fixed', 'adapthisteq', 'histeq'});
+boolField(cfg, 'preprocess.gain_compensation');
 numField(cfg, 'preprocess.blur_sigma', 'min', 0);
 boolField(cfg, 'preprocess.stabilize');
 numField(cfg, 'preprocess.stabilize_max_px', 'integer', true, 'min', 1, 'max', 100);
@@ -173,6 +182,7 @@ numField(cfg, 'morphology.open_radius', 'integer', true, 'min', 0);
 numField(cfg, 'morphology.close_radius', 'integer', true, 'min', 0);
 boolField(cfg, 'morphology.fill_holes');
 boolField(cfg, 'morphology.reconstruct_open');
+boolField(cfg, 'morphology.distance_scaling');
 
 % blobs
 numField(cfg, 'blobs.min_area_frac', 'min', 0, 'max', 1, 'maxOpen', true);
@@ -191,10 +201,29 @@ end
 numField(cfg, 'density.hysteresis', 'min', 0);
 numField(cfg, 'density.min_dwell_s', 'min', 0);
 numField(cfg, 'density.smooth_window_s', 'min', 0, 'minOpen', true);
+cfg.density.smooth_method = strField(cfg, 'density.smooth_method', {'mean', 'median'});
 
 % perspective
 boolField(cfg, 'perspective.enabled');
 numField(cfg, 'perspective.far_weight', 'min', 1);
+
+% zones
+boolField(cfg, 'zones.enabled');
+cfg.zones.divider_x = roiVector(cfg, 'zones.divider_x');
+cfg.zones.divider_y = roiVector(cfg, 'zones.divider_y');
+if numel(cfg.zones.divider_x) ~= 2 || numel(cfg.zones.divider_y) ~= 2
+    cfgError('badValue', 'zones', 'the divider is a line: divider_x and divider_y need exactly 2 values each');
+end
+% Numerical tolerance, not a tunable.
+if hypot(diff(cfg.zones.divider_x), diff(cfg.zones.divider_y)) <= sqrt(eps)
+    cfgError('badValue', 'zones', 'the two divider points must differ');
+end
+names = fieldValue(cfg, 'zones.names');
+if isstring(names), names = cellstr(names); end
+if ~iscellstr(names) || numel(names) ~= 2 || any(cellfun(@(n) isempty(strtrim(n)), names))
+    cfgError('badValue', 'zones.names', 'must be two non-empty names');
+end
+cfg.zones.names = reshape(names, [], 1);
 
 % output
 numField(cfg, 'output.jpeg_quality', 'integer', true, 'min', 0, 'max', 100);

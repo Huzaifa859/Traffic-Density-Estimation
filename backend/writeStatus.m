@@ -13,7 +13,8 @@ function writeStatus(sharedDir, runId, stateName, fields)
 %   Pause; the backend keeps writing this status about once a second),
 %   video_t and video_duration (file mode: position and length of the
 %   video in seconds, null for a live source) and overlay (whether
-%   annotated.jpg shows the detections).
+%   annotated.jpg shows the detections) and zones (per-zone occupancy and
+%   label when cfg.zones is enabled, [] otherwise).
 %
 %   If status.json cannot be replaced because the UI is reading it at that
 %   moment, a starting / bootstrapping / running / paused status is skipped
@@ -44,7 +45,8 @@ s = struct( ...
     'message', '', ...
     'video_t', NaN, ...           % NaN is written as null
     'video_duration', NaN, ...
-    'overlay', true);
+    'overlay', true, ...
+    'zones', []);                 % [{name, occupancy_raw, occupancy_smooth, label}] with cfg.zones
 names = fieldnames(fields);
 for i = 1:numel(names)
     if ~isfield(s, names{i})

@@ -43,6 +43,7 @@ while true
         if info.ok
             fresh = initState(cfg, roi);
             state.cls = fresh.cls;
+            state.zones = fresh.zones;
         end
     end
     [frame, ok, src] = getFrame(src, cfg);

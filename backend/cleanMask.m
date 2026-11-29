@@ -16,6 +16,14 @@ function fg = cleanMask(fg, cfg, roi, state)
 %   gives each surviving component back its full original shape instead
 %   of trimming its edges.
 %
+%   Extension (README, off by default): cfg.morphology.distance_scaling =
+%   true scales both radii with distance: at each row the radius is
+%   round(radius * state.scale(row)), where state.scale comes from
+%   distanceScale (the road area's width at that row over its widest row).
+%   Distant vehicles a few pixels tall then survive the opening, and the
+%   closing joins fewer of them into one blob. Each radius is applied to
+%   its own band of rows.
+
 %   The SPEC signature is cleanMask(fg, cfg). roi and state were added
 %   because the SPEC also requires the ROI intersection and strel objects
 %   created once (in initState) rather than per frame; see README.
@@ -26,21 +34,47 @@ function fg = cleanMask(fg, cfg, roi, state)
 
 checkInputs(fg, cfg, roi, state);
 
-if ~isempty(state.se.open)
-    opened = imopen(fg, state.se.open);
-    if cfg.morphology.reconstruct_open
-        fg = imreconstruct(opened, fg);
-    else
-        fg = opened;
+% state from before the extension has no distanceScaled field: off
+scaled = isfield(state.se, 'distanceScaled') && state.se.distanceScaled;
+if scaled
+    if state.se.openRadius > 0
+        opened = banded(fg, state.se.openRadii, state.se.disks, @imopen);
+        fg = reconstructOrNot(opened, fg, cfg);
     end
-end
-if ~isempty(state.se.close)
-    fg = imclose(fg, state.se.close);
+    if state.se.closeRadius > 0
+        fg = banded(fg, state.se.closeRadii, state.se.disks, @imclose);
+    end
+else
+    if ~isempty(state.se.open)
+        fg = reconstructOrNot(imopen(fg, state.se.open), fg, cfg);
+    end
+    if ~isempty(state.se.close)
+        fg = imclose(fg, state.se.close);
+    end
 end
 if cfg.morphology.fill_holes
     fg = imfill(fg, 'holes');
 end
 fg = fg & roi;
+end
+
+% -------------------------------------------------------------------------
+function out = reconstructOrNot(opened, fg, cfg)
+if cfg.morphology.reconstruct_open
+    out = imreconstruct(opened, fg);
+else
+    out = opened;
+end
+end
+
+function out = banded(fg, radii, disks, op)
+% Apply op with disk radii(row) to every row; radius 0 leaves rows unchanged.
+out = fg;
+for k = reshape(unique(radii(radii > 0)), 1, [])
+    rows = radii == k;
+    part = op(fg, disks{k});
+    out(rows, :) = part(rows, :);
+end
 end
 
 % -------------------------------------------------------------------------
@@ -57,9 +91,10 @@ if ~isstruct(state) || ~isfield(state, 'se') || ~all(isfield(state.se, ...
         {'open', 'close', 'openRadius', 'closeRadius'}))
     error('traffic:mask:badState', 'state must come from initState (it holds the structuring elements).');
 end
-if state.se.openRadius ~= cfg.morphology.open_radius || state.se.closeRadius ~= cfg.morphology.close_radius
+if state.se.openRadius ~= cfg.morphology.open_radius || state.se.closeRadius ~= cfg.morphology.close_radius ...
+        || (isfield(state.se, 'distanceScaled') && state.se.distanceScaled) ~= cfg.morphology.distance_scaling
     error('traffic:mask:staleState', ...
-        ['state.se was built for open/close radius %d/%d but the config now says %d/%d. ' ...
+        ['state.se was built for open/close radius %d/%d (or another distance_scaling) but the config now says %d/%d. ' ...
         'Rebuild the structuring elements after a config change.'], ...
         state.se.openRadius, state.se.closeRadius, ...
         cfg.morphology.open_radius, cfg.morphology.close_radius);

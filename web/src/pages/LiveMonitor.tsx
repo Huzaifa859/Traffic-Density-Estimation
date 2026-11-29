@@ -15,7 +15,7 @@ import { useLive, phaseOf } from "@/lib/live";
 import { useAction, useFrame } from "@/lib/hooks";
 import { fmtNum, fmtTime, fileName, niceTicks } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { HistoryRow, LiveState, Video } from "@/lib/types";
+import type { HistoryRow, LiveState, Video, ZoneValue } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader, Reveal, Skeleton, Tooltip } from "@/components/ui/primitives";
 import { AnimatedNumber, Progress, Select } from "@/components/ui/controls";
@@ -45,6 +45,7 @@ export default function LiveMonitor() {
         </Reveal>
         <Reveal delay={0.1} className="space-y-4">
           <DensityLabel label={values?.label} />
+          <ZoneCards zones={values?.zones} />
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Occupancy" icon={<Gauge />} value={<AnimatedNumber value={values?.occupancy_raw} suffix="%" />} hint="This frame" />
             <Stat label="Smoothed" icon={<Waves />} value={<AnimatedNumber value={values?.occupancy_smooth} suffix="%" />} hint="Rolling mean" />
@@ -336,6 +337,32 @@ function Panel({ name, title, hint, version }: { name: string; title: string; hi
         <Tooltip content={hint}><div className="truncate text-[12.5px] font-medium">{title}</div></Tooltip>
       </div>
     </Card>
+  );
+}
+
+/* ================================================= zone cards */
+const ZONE_TONE: Record<string, string> = { LOW: "text-low", MEDIUM: "text-medium", HIGH: "text-high" };
+
+function ZoneCards({ zones }: { zones?: ZoneValue[] | null }) {
+  if (!zones || zones.length === 0) return null;
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      {zones.map((z) => (
+        <motion.div key={z.name} layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
+          className="rounded-xl border bg-surface/50 p-3.5">
+          <div className="truncate text-[12px] font-medium text-muted-foreground" title={z.name}>{z.name}</div>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={z.label} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.25 }} className={cn("mt-1 text-lg font-semibold tracking-tight", ZONE_TONE[z.label] ?? "text-muted-foreground")}>
+              {z.label || "-"}
+            </motion.div>
+          </AnimatePresence>
+          <div className="mt-0.5 text-[12px] text-muted-foreground">
+            <AnimatedNumber value={z.occupancy_smooth} suffix="%" className="text-foreground" /> smoothed
+          </div>
+        </motion.div>
+      ))}
+    </div>
   );
 }
 

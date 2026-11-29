@@ -202,7 +202,8 @@ try
         lastValues = struct('frame_idx', frameIdx, 'occupancy_raw', r.occ, ...
             'occupancy_smooth', r.occS, 'label', r.label, 'blob_count', r.blobs.count, ...
             'bg_age_s', posixtime(datetime('now')) - bg.builtAt, 'progress', 1, ...
-            'video_t', videoT, 'video_duration', videoDuration, 'overlay', overlay);
+            'video_t', videoT, 'video_duration', videoDuration, 'overlay', overlay, ...
+            'zones', {zoneCells(r)});
     end
     writeStatus(sharedDir, runId, finalState, lastValues);
 catch e
@@ -264,6 +265,8 @@ elseif changed.needsStateRebuild
     fresh = initState(newCfg, roi);
     state.se = fresh.se;
     state.occ = fresh.occ;
+    state.scale = fresh.scale;
+    state.zones = fresh.zones;
 end
 end
 
@@ -330,6 +333,7 @@ function [bg, src, state, notice] = recalibrate(bg, src, cfg, roi, state, reason
 if info.ok
     fresh = initState(cfg, roi);
     state.cls = fresh.cls;     % next label uses the plain thresholds again
+    state.zones = fresh.zones;
     notice = '';
 else
     notice = sprintf('Recalibration (%s) failed, previous background kept: %s', reason, info.message);
@@ -396,6 +400,7 @@ if abs(t - from) > cfg.background.seek_rebuild_s
 else
     fresh = initState(cfg, roi);
     state.cls = fresh.cls;               % smoothing, hysteresis and dwell restart
+    state.zones = fresh.zones;
 end
 moved = true;
 end
@@ -408,6 +413,15 @@ if strcmp(src.mode, 'file')
 else
     t = NaN;
     duration = NaN;
+end
+end
+
+function z = zoneCells(r)
+% Same shape as writeOutputs puts in status.json (kept for paused heartbeats).
+if isempty(r.zones)
+    z = [];
+else
+    z = num2cell(r.zones);
 end
 end
 

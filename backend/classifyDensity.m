@@ -4,7 +4,9 @@ function [state, occS, label] = classifyDensity(state, occ, tNow, cfg)
 %   occ is this frame's occupancy (%), tNow the time in seconds from the
 %   caller's tic/toc clock (not MATLAB's now, which counts days).
 %
-%   Smoothing: occS is the mean of the samples with t > tNow - smooth_window_s.
+%   Smoothing: occS is the mean of the samples with t > tNow - smooth_window_s
+%   (or their median with density.smooth_method = 'median', an extension:
+%   one large vehicle passing then cannot drag the smoothed value, README).
 %   Before the window has filled, it is the mean of the samples so far.
 %
 %   First label: plain thresholds, no hysteresis:
@@ -45,7 +47,11 @@ c.occ(end + 1, 1) = occ;
 inWindow = c.t > tNow - cfg.density.smooth_window_s;
 c.t = c.t(inWindow);
 c.occ = c.occ(inWindow);
-occS = mean(c.occ);
+if strcmp(cfg.density.smooth_method, 'median')
+    occS = median(c.occ);
+else
+    occS = mean(c.occ);
+end
 
 lo = cfg.density.low_max;
 hi = cfg.density.high_min;

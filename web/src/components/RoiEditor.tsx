@@ -14,6 +14,25 @@ interface Props {
   onReset?: () => void;
   loading?: boolean;
   error?: string | null;
+  /** Optional zone divider: two points of a line splitting the road area in two. */
+  divider?: Pt[] | null;
+  onDividerChange?: (pts: Pt[]) => void;
+  zoneNames?: string[];
+}
+
+/** The infinite line through a and b clipped to the unit square, or null. */
+function clipLine(a: Pt, b: Pt): [Pt, Pt] | null {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const hits: Pt[] = [];
+  const add = (t: number) => {
+    const x = a[0] + t * dx, y = a[1] + t * dy;
+    if (x >= -1e-9 && x <= 1 + 1e-9 && y >= -1e-9 && y <= 1 + 1e-9) hits.push([x, y]);
+  };
+  if (Math.abs(dx) > 1e-9) { add(-a[0] / dx); add((1 - a[0]) / dx); }
+  if (Math.abs(dy) > 1e-9) { add(-a[1] / dy); add((1 - a[1]) / dy); }
+  if (hits.length < 2) return null;
+  hits.sort((p, q) => (p[0] - q[0]) * dx + (p[1] - q[1]) * dy);
+  return [hits[0], hits[hits.length - 1]];
 }
 
 /**
@@ -22,10 +41,11 @@ interface Props {
  * to move, click a "+" between two corners to insert one, double-click or
  * right-click a corner to delete it, Ctrl+Z to undo.
  */
-export function RoiEditor({ image, points, onChange, onReset, loading, error }: Props) {
+export function RoiEditor({ image, points, onChange, onReset, loading, error, divider, onDividerChange, zoneNames }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [ratio, setRatio] = useState(16 / 9);
   const [drag, setDrag] = useState<number | null>(null);
+  const [dragDiv, setDragDiv] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const undo = useRef<Pt[][]>([]);
 
@@ -71,12 +91,40 @@ export function RoiEditor({ image, points, onChange, onReset, loading, error }: 
     setDrag(i);
   };
   const onMove = (e: RPointerEvent) => {
+    if (dragDiv != null && divider && onDividerChange) {
+      const next = divider.slice();
+      next[dragDiv] = toFrac(e);
+      onDividerChange(next);
+      return;
+    }
     if (drag == null) return;
     const next = points.slice();
     next[drag] = toFrac(e);
     onChange(next);
   };
-  const endDrag = () => setDrag(null);
+  const endDrag = () => { setDrag(null); setDragDiv(null); };
+  const startDividerDrag = (i: number) => (e: RPointerEvent) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    (e.target as Element).setPointerCapture(e.pointerId);
+    setDragDiv(i);
+  };
+  const divLine = divider && divider.length === 2 ? clipLine(divider[0], divider[1]) : null;
+  // label positions: a little to each side of the divider's midpoint, perpendicular to it
+  const zoneLabels = (() => {
+    if (!divider || divider.length !== 2 || !zoneNames) return [];
+    const [a, b] = divider;
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+    const len = Math.hypot(nx, ny) || 1;
+    nx /= len; ny /= len;
+    if (nx > 0) { nx = -nx; ny = -ny; }              // first label on the left
+    const off = 0.14;
+    return [
+      { name: zoneNames[0], x: mx + nx * off, y: my + ny * off },
+      { name: zoneNames[1], x: mx - nx * off, y: my - ny * off },
+    ].map((l) => ({ ...l, x: Math.max(0.06, Math.min(0.94, l.x)), y: Math.max(0.06, Math.min(0.94, l.y)) }));
+  })();
 
   const remove = (i: number) => commit(points.filter((_, k) => k !== i));
   const insert = (i: number) => {
@@ -169,6 +217,23 @@ export function RoiEditor({ image, points, onChange, onReset, loading, error }: 
             </motion.button>
           ))}
         </AnimatePresence>
+
+        {image && divLine && (
+          <svg className="pointer-events-none absolute inset-0 z-[15] size-full" viewBox="0 0 1 1" preserveAspectRatio="none">
+            <line x1={divLine[0][0]} y1={divLine[0][1]} x2={divLine[1][0]} y2={divLine[1][1]}
+              stroke="var(--medium)" strokeWidth={2} strokeDasharray="7 5" vectorEffect="non-scaling-stroke" />
+          </svg>
+        )}
+        {image && divider && divider.length === 2 && zoneLabels.map((l, i) => (
+          <span key={`zl${i}`} className="pointer-events-none absolute z-[16] -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md"
+            style={{ left: `${l.x * 100}%`, top: `${l.y * 100}%` }}>{l.name}</span>
+        ))}
+        {image && divider && divider.length === 2 && divider.map((p, i) => (
+          <motion.button key={`d${i}`} type="button" initial={{ scale: 0 }} animate={{ scale: dragDiv === i ? 1.25 : 1 }}
+            onPointerDown={startDividerDrag(i)}
+            className="absolute z-30 size-5 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-[5px] border-2 border-white bg-medium shadow-[0_2px_10px_rgb(0_0_0/0.5)] active:cursor-grabbing"
+            style={{ left: `${p[0] * 100}%`, top: `${p[1] * 100}%` }} aria-label={`Divider point ${i + 1}`} />
+        ))}
 
         {image && points.length === 0 && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center">

@@ -52,7 +52,7 @@ writeStatus(tc.TestData.dir, 'run1', 'bootstrapping', struct('progress', 0.4567)
 s = jsondecode(fileread(fullfile(tc.TestData.dir, 'status.json')));
 tc.verifyEqual(fieldnames(s), {'run_id'; 'state'; 'frame_idx'; 'timestamp'; 'fps'; ...
     'occupancy_raw'; 'occupancy_smooth'; 'label'; 'blob_count'; 'bg_age_s'; 'progress'; 'message'; ...
-    'video_t'; 'video_duration'; 'overlay'});
+    'video_t'; 'video_duration'; 'overlay'; 'zones'});
 tc.verifyEqual(s.run_id, 'run1');
 tc.verifyEqual(s.state, 'bootstrapping');
 tc.verifyEqual(s.progress, 0.46, 'rounded to 2 decimals');

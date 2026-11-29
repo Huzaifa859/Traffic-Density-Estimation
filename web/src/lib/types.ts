@@ -17,7 +17,10 @@ export interface Status {
   video_t?: number | null;
   video_duration?: number | null;
   overlay?: boolean;
+  zones?: ZoneValue[] | null;
 }
+
+export interface ZoneValue { name: string; occupancy_raw: number; occupancy_smooth: number; label: Label | "" }
 
 export interface Values {
   frame_idx: number | null;
@@ -30,6 +33,7 @@ export interface Values {
   video_t: number | null;
   video_duration: number | null;
   overlay: boolean | null;
+  zones: ZoneValue[] | null;
 }
 
 export interface Job {

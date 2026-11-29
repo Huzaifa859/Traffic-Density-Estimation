@@ -23,7 +23,7 @@ DEFAULTS: dict = {
     "roi": {"x": [0.10, 0.90, 0.80, 0.20], "y": [0.50, 0.50, 0.95, 0.95]},
     "proc": {"width": 640, "frame_step": 2},
     "preprocess": {"median_k": 3, "contrast": "adapthisteq", "blur_sigma": 0,
-                   "stabilize": False, "stabilize_max_px": 8},
+                   "stabilize": False, "stabilize_max_px": 8, "gain_compensation": False},
     "background": {"bootstrap_frames": 50, "bootstrap_interval_s": 0.5,
                    "alpha": 0.01, "alpha_slow": 0.002, "slow_above_occ": 40,
                    "reset_roi_frac": 0.8, "reset_after_s": 2,
@@ -32,11 +32,14 @@ DEFAULTS: dict = {
                    "shadow_suppression": True, "shadow_v_lo": 0.4, "shadow_v_hi": 0.95,
                    "shadow_hs_tol": 0.1, "hysteresis_threshold": False,
                    "hysteresis_max_px": 4},
-    "morphology": {"open_radius": 2, "close_radius": 5, "fill_holes": True, "reconstruct_open": False},
+    "morphology": {"open_radius": 2, "close_radius": 5, "fill_holes": True, "reconstruct_open": False,
+                   "distance_scaling": False},
     "blobs": {"min_area_frac": 0.002, "connectivity": 8},
     "density": {"low_max": 15, "high_min": 30, "hysteresis": 3,
-                "min_dwell_s": 3, "smooth_window_s": 5},
+                "min_dwell_s": 3, "smooth_window_s": 5, "smooth_method": "mean"},
     "perspective": {"enabled": False, "far_weight": 3.0},
+    "zones": {"enabled": False, "divider_x": [0.5, 0.5], "divider_y": [0.3, 1.0],
+              "names": ["Left side", "Right side"]},
     "output": {"jpeg_quality": 85, "history_every_s": 1},
     "run": {"id": "20261128_143000"},
 }
@@ -45,6 +48,13 @@ DEFAULTS: dict = {
 # Their defaults reproduce the SPEC behaviour exactly.
 EXTENSIONS = {("preprocess", "stabilize"): False,
               ("preprocess", "stabilize_max_px"): 8,
+              ("preprocess", "gain_compensation"): False,
+              ("morphology", "distance_scaling"): False,
+              ("density", "smooth_method"): "mean",
+              ("zones", "enabled"): False,
+              ("zones", "divider_x"): [0.5, 0.5],
+              ("zones", "divider_y"): [0.3, 1.0],
+              ("zones", "names"): ["Left side", "Right side"],
               ("background", "alpha_fg"): 0,
               ("background", "seek_rebuild_s"): 60,
               ("foreground", "hysteresis_threshold"): False,
@@ -85,6 +95,10 @@ PARAMS: tuple[Param, ...] = (
                "the limit rebuilds the background instead. Off = SPEC behaviour."),
     Param("preprocess", "stabilize_max_px", "Largest shake corrected (px)", "int", 1, 100, 1,
           help="At the processing width. Bigger shifts count as the camera having moved."),
+    Param("preprocess", "gain_compensation", "Compensate brightness changes", "bool",
+          help="Scales each frame so the road is as bright as in the background model, measured on road "
+               "pixels without traffic. Stops a phone's automatic exposure or a passing cloud from turning "
+               "the whole road into detections. Off = SPEC behaviour."),
     Param("background", "bootstrap_frames", "Bootstrap frames", "int", 5, 200, 1),
     Param("background", "bootstrap_interval_s", "Bootstrap interval (s)", "float", 0, 5, 0.1),
     Param("background", "alpha", "Learning rate", "float", 0, 0.2, 0.001,
@@ -118,6 +132,10 @@ PARAMS: tuple[Param, ...] = (
     Param("morphology", "reconstruct_open", "Keep full vehicle shape after the opening", "bool",
           help="Opening by reconstruction: specks are still removed, but surviving vehicles keep their "
                "edges. Off = SPEC behaviour."),
+    Param("morphology", "distance_scaling", "Scale cleanup with distance", "bool",
+          help="The opening and closing radii and the minimum blob size shrink towards the far end of the "
+               "road area, in proportion to its width there. Distant vehicles a few pixels tall are no "
+               "longer erased, and fewer of them merge into one blob. Off = SPEC behaviour."),
     Param("blobs", "min_area_frac", "Minimum blob area (fraction of ROI)", "float", 0, 0.05, 0.0001),
     Param("blobs", "connectivity", "Connectivity", "choice", choices=(4, 8)),
     Param("density", "low_max", "LOW up to occupancy (%)", "float", 0, 100, 0.5),
@@ -125,6 +143,9 @@ PARAMS: tuple[Param, ...] = (
     Param("density", "hysteresis", "Hysteresis (%)", "float", 0, 20, 0.5),
     Param("density", "min_dwell_s", "Minimum time between label changes (s)", "float", 0, 30, 0.5),
     Param("density", "smooth_window_s", "Smoothing window (s)", "float", 0.5, 60, 0.5),
+    Param("density", "smooth_method", "Smoothing statistic", "choice", choices=("mean", "median"),
+          help="Median: one large vehicle passing cannot drag the smoothed occupancy up, so the label "
+               "flips less often. Mean = SPEC behaviour."),
     Param("perspective", "enabled", "Perspective weighting", "bool"),
     Param("perspective", "far_weight", "Weight of the far edge", "float", 1, 10, 0.1),
     Param("output", "jpeg_quality", "JPEG quality", "int", 10, 100, 1),
@@ -209,6 +230,15 @@ def validate(cfg: dict) -> list[str]:
         problems.append("The learning rate under detections must not exceed the normal learning rate.")
     if _num(f["shadow_v_lo"]) and _num(f["shadow_v_hi"]) and f["shadow_v_lo"] >= f["shadow_v_hi"]:
         problems.append("Shadow brightness ratio low must be below high.")
+    z = cfg.get("zones") or {}
+    if z.get("enabled"):
+        xs, ys, names = z.get("divider_x", []), z.get("divider_y", []), z.get("names", [])
+        if len(xs) != 2 or len(ys) != 2 or not all(_num(v) and 0 <= v <= 1 for v in list(xs) + list(ys)):
+            problems.append("The divider needs two points inside the image.")
+        elif math.hypot(xs[1] - xs[0], ys[1] - ys[0]) < 1e-6:
+            problems.append("The two divider points must differ.")
+        if len(names) != 2 or not all(isinstance(n, str) and n.strip() for n in names):
+            problems.append("Give both zones a name.")
     return problems
 
 

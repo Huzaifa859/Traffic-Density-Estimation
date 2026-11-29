@@ -194,7 +194,8 @@ a 34-minute motorway clip, moderate traffic, asphalt, steady camera):
 
 | Setting | Value |
 |---|---|
-| Road area | both carriageways, all lanes, median left out |
+| Road area | both carriageways, all lanes, median left out; zones: left and right carriageway |
+| Cleanup scaled with distance / smoothing statistic | on / median (see "Image processing improvements after the web app") |
 | Growth into weaker pixels | on, 4 px |
 | Cancel camera shake (`preprocess.stabilize`) | off (steady camera) |
 | LOW up to / HIGH from | 11.5% / 17% |
@@ -863,6 +864,61 @@ would need a new config field) and `adapthisteq` (SPEC 5.4 allows falling back t
   them. White and silver vehicles on a bright concrete road differ from the road by
   less than the threshold and are often found only in parts or not at all at a
   distance; that needs colour information in the foreground test (not in the SPEC).
+
+### Image processing improvements after the web app
+
+A 10-minute session on the motorway video (1:04-7:40, 20:05-21:31, 30:05-31:31, frames
+and masks saved every 15 s) showed where the pipeline loses accuracy: the far third
+of the road area was 18% of its pixels but 42% of the occupancy (distant vehicles
+merge into one blob); the largest single blob was on average 39% of a frame's
+occupancy (one near truck took it from 9% to 23%); and three distant dark cars at
+20:22 passed the threshold (142 px) but the 2-pixel opening removed all of them.
+Four extensions, all off by default, and one measured decision followed.
+
+- **`morphology.distance_scaling`.** `distanceScale(roi)` gives the apparent size of
+  objects at each row: the road area's width there over its widest row (the road has
+  the same real width everywhere; about 0.17 at the far edge of the motorway view, so
+  far vehicles are about 6 times smaller than near ones, not the 3 that
+  `perspective.far_weight` assumes for area). With the option on, the opening and
+  closing radii at each row are `round(radius * scale)`, applied band by band, and the
+  minimum blob area for each blob is `min_area * scale(centroid row)^2` (at least
+  4 px). At 20:22 the distant cars now keep 116 of their 142 pixels instead of none.
+- **`density.smooth_method`: `mean` (SPEC 5.2) or `median`** over the smoothing window,
+  so one large vehicle passing cannot drag the smoothed occupancy up.
+- **`zones`**: a divider line (two points, drawn in Setup on the road-area frame)
+  splits the road area into two named zones, for example the two directions. Each gets
+  its own occupancy, smoothing, hysteresis, dwell and label (`zoneMasks`,
+  `classifyZones` in `processFrame`), reported in `status.json` as `zones` and shown on
+  the Live Monitor next to the overall label. Changing the zones rebuilds the state;
+  recalibration and jumps reset the zone labels too.
+- **`preprocess.gain_compensation`** (`compensateGain`): each frame is scaled so the
+  median of the road pixels without traffic in the previous frame matches the
+  background (gain limited to 0.5-2, skipped within 1% of 1 or when less than 10% of
+  the road is free). A phone's automatic exposure or a passing cloud otherwise turns
+  the whole road into detections until the background adapts. The motorway camera is
+  steady, so it stays off there; turn it on for phone footage.
+- **Contrast enhancement stays on.** Full-length offline runs with `adapthisteq` and
+  with `none`: without it occupancy is about 42% lower (mean 8.0% against 13.7%,
+  correlation 0.95), but the masks at the truck frames (1:52, 5:56) show why: dark
+  vehicles become hollow outlines or disappear (the dark van beside the blue truck,
+  much of the truck itself). CLAHE costs time but recovers dark vehicles on dark
+  asphalt; the lower occupancy without it is lost vehicles, not removed halos.
+
+The same 7 minutes (1:00-8:00) with the motorway settings:
+
+| Variant | Vehicles found per frame | Label changes | Time HIGH | Smoothed occupancy spread |
+|---|---|---|---|---|
+| As before | 9.3 | 8 | 32% | 3.85 |
+| + distance scaling | 16.3 | 10 | 28% | 3.64 |
+| + median smoothing | 9.3 | 8 | 21% | 3.76 |
+| Both | 16.3 | 6 | 14% | 3.54 |
+
+Distance scaling finds 75% more separate vehicles (the distant ones were erased or
+merged) with almost the same occupancy (15.7% against 16.0%); the median removes most
+of the truck-driven HIGH readings. Both are now on for the motorway video, with the two
+carriageways as zones (in the first test the left carriageway read HIGH at 32% while
+the right read LOW at 12% and the whole road MEDIUM). The LOW / HIGH thresholds were
+not retuned; the median runs slightly below the mean, so check them on labelled windows.
 
 ### Known limitations (to check on real footage)
 

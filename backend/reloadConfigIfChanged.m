@@ -15,8 +15,9 @@ function [newCfg, changed, watch] = reloadConfigIfChanged(cfg, cfgPath, watch, t
 %     needsReopen        source changed: reopen the source and re-bootstrap
 %     needsRebootstrap   source, roi, proc or preprocess changed: rebuild the
 %                        ROI mask, background and state (SPEC 4.1)
-%     needsStateRebuild  morphology or perspective changed: rebuild the
-%                        structuring elements / perspective weights
+%     needsStateRebuild  morphology, perspective or zones changed: rebuild
+%                        the structuring elements / perspective weights /
+%                        zone masks
 %     error              message when the new content was rejected, else ''
 %   Every other section (thresholds, background rates, foreground, blobs,
 %   density, output) applies immediately through newCfg.
@@ -82,7 +83,8 @@ changed.needsReopen = ~isequal(candidate.source, cfg.source);
 changed.needsRebootstrap = changed.needsReopen || ~isequal(candidate.roi, cfg.roi) ...
     || ~isequal(candidate.proc, cfg.proc) || ~isequal(candidate.preprocess, cfg.preprocess);
 changed.needsStateRebuild = ~isequal(candidate.morphology, cfg.morphology) ...
-    || ~isequal(candidate.perspective, cfg.perspective);
+    || ~isequal(candidate.perspective, cfg.perspective) ...
+    || ~isequal(candidate.zones, cfg.zones);
 changed.any = ~isequal(candidate, cfg);
 
 watch.appliedText = txt;

@@ -25,8 +25,8 @@ class DefaultsTest(unittest.TestCase):
         self.assertEqual(expected["source"]["path"], "data/videos/clip1.mp4")
         expected["source"]["path"] = "data/videos/Road traffic video for object recognition.mp4"
         for (section, key), value in C.EXTENSIONS.items():
-            self.assertNotIn(key, expected[section], "an extension must not shadow a SPEC key")
-            expected[section][key] = value
+            self.assertNotIn(key, expected.get(section, {}), "an extension must not shadow a SPEC key")
+            expected.setdefault(section, {})[key] = value
         self.assertEqual(C.DEFAULTS, expected)
 
     def test_alpha_fg_rule(self):
@@ -35,7 +35,8 @@ class DefaultsTest(unittest.TestCase):
         self.assertTrue(any("under detections" in p for p in C.validate(cfg)))
 
     def test_every_tunable_has_a_widget(self):
-        tunables = {(s, k) for s, d in C.DEFAULTS.items() if s not in ("source", "roi", "run") for k in d}
+        # source, roi and zones are edited on the frame in Setup, run is set by the app
+        tunables = {(s, k) for s, d in C.DEFAULTS.items() if s not in ("source", "roi", "zones", "run") for k in d}
         widgets = {(p.section, p.key) for p in C.PARAMS}
         self.assertEqual(widgets, tunables)
 

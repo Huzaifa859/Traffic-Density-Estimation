@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, Check, Clapperboard, FolderOpen, Link2, Loader2, Map as MapIcon, Radio, Save, SlidersHorizontal, Undo, Video as VideoIcon } from "lucide-react";
+import { Camera, Check, Clapperboard, FolderOpen, Link2, Loader2, Map as MapIcon, Radio, RotateCcw, Save, SlidersHorizontal, Undo, Video as VideoIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useLive } from "@/lib/live";
@@ -175,7 +175,11 @@ export default function Setup() {
                 <RoiEditor image={image} points={toPts(draft)} loading={isFileKind(kind) && !!path}
                   error={isFileKind(kind) ? "Choose a video above." : "Press Grab snapshot to get a frame from the live source."}
                   onChange={(pts) => update((c) => { c.roi = { x: pts.map((p) => p[0]), y: pts.map((p) => p[1]) }; })}
-                  onReset={() => update((c) => { c.roi = clone(saved.roi); })} />
+                  onReset={() => update((c) => { c.roi = clone(saved.roi); })}
+                  divider={draft.zones?.enabled ? draft.zones.divider_x.map((x: number, i: number) => [x, draft.zones.divider_y[i]] as Pt) : null}
+                  onDividerChange={(pts) => update((c) => { c.zones.divider_x = pts.map((p) => p[0]); c.zones.divider_y = pts.map((p) => p[1]); })}
+                  zoneNames={draft.zones?.names} />
+                <ZonesPanel draft={draft} update={update} />
               </CardBody>
             </Card>
           </Reveal>
@@ -208,6 +212,59 @@ export default function Setup() {
       </div>
 
       <SaveBar show={dirty} problems={otherProblems.concat(sourceProblems)} saving={saving} onSave={save} onDiscard={discard} />
+    </div>
+  );
+}
+
+/* ====================================================== zones panel */
+function defaultDivider(c: Config): { x: number[]; y: number[] } {
+  // vertical through the middle of the road area, from its top to its bottom
+  const xs = c.roi.x, ys = c.roi.y;
+  const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+  return { x: [mid, mid], y: [Math.min(...ys), Math.max(...ys)] };
+}
+
+function ZonesPanel({ draft, update }: { draft: Config; update: (fn: (c: Config) => void) => void }) {
+  const z = draft.zones;
+  if (!z) return null;
+  return (
+    <div className="mt-4 rounded-xl border bg-surface/40 p-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-medium">Separate zones</div>
+          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">
+            Split the road area along a line, for example the two directions of a road, and get an occupancy and
+            label for each side as well as for the whole road. Drag the two amber squares onto the median.
+          </p>
+        </div>
+        <Switch checked={!!z.enabled} onChange={(on) => update((c) => {
+          c.zones.enabled = on;
+          const factory = JSON.stringify([c.zones.divider_x, c.zones.divider_y]) === JSON.stringify([[0.5, 0.5], [0.3, 1.0]]);
+          if (on && factory) {   // keep a line the user already placed
+            const d = defaultDivider(c);
+            c.zones.divider_x = d.x; c.zones.divider_y = d.y;
+          }
+        })} />
+      </div>
+      <AnimatePresence initial={false}>
+        {z.enabled && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
+            className="overflow-hidden">
+            <div className="grid gap-3 pt-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+              {[0, 1].map((i) => (
+                <div key={i} className="space-y-1.5">
+                  <FieldLabel>{i === 0 ? "Left zone name" : "Right zone name"}</FieldLabel>
+                  <Input value={z.names?.[i] ?? ""} maxLength={40}
+                    onChange={(e) => { const v = e.target.value; update((c) => { c.zones.names[i] = v; }); }} />
+                </div>
+              ))}
+              <Button variant="ghost" onClick={() => update((c) => { const d = defaultDivider(c); c.zones.divider_x = d.x; c.zones.divider_y = d.y; })}>
+                <RotateCcw /> Reset line
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

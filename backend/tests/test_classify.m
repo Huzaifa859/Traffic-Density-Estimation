@@ -32,6 +32,21 @@ fid = fopen(p, 'w'); fwrite(fid, jsonencode(s)); fclose(fid);
 cfg = loadConfig(p);
 end
 
+% ------------------------------------------------- median smoothing (extension)
+function testMedianSmoothingIgnoresOneSpike(tc)
+% Two quiet samples and one big vehicle: the mean is pulled up, the median not.
+expected = struct('mean', 21, 'median', 6);
+for method = {'mean', 'median'}
+    cfg = makeCfg(tc, struct('smooth_window_s', 10, 'smooth_method', method{1}));
+    state = freshState(cfg);
+    [state, ~] = classifyDensity(state, 5, 0, cfg);
+    [state, ~] = classifyDensity(state, 6, 1, cfg);
+    [~, occS] = classifyDensity(state, 52, 2, cfg);
+    tc.verifyEqual(occS, expected.(method{1}), 'AbsTol', 1e-9, method{1});
+end
+tc.verifyError(@() makeCfg(tc, struct('smooth_method', 'mode')), 'traffic:config:badValue');
+end
+
 function state = freshState(cfg)
 state = initState(cfg, true(4, 4));
 end

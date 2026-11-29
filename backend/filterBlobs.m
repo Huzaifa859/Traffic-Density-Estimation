@@ -8,6 +8,12 @@ function [fg, blobs] = filterBlobs(fg, roi, cfg)
 %   exactly minArea pixels is kept. The returned fg contains only the kept
 %   components. The SPEC defines no maximum area, so none is applied.
 %
+%   Extension (README, off by default): with cfg.morphology.distance_scaling
+%   the limit for each component is minArea * s^2 (at least MIN_BLOB_PX),
+%   where s = distanceScale(roi) at the component's centroid row: a distant
+%   car covers far fewer pixels than a near one, so one limit for the whole
+%   road area would remove it.
+%
 %   blobs fields (K kept components, in bwconncomp label order):
 %     count     K
 %     bbox      K-by-4 double, regionprops BoundingBox [x y width height];
@@ -20,12 +26,23 @@ function [fg, blobs] = filterBlobs(fg, roi, cfg)
 
 checkInputs(fg, roi);
 
+% Smallest blob kept anywhere with distance scaling: 2x2 pixels. Below
+% that a component is noise whatever the distance. Not a tunable.
+MIN_BLOB_PX = 4;
+
 minArea = cfg.blobs.min_area_frac * nnz(roi);
 cc = bwconncomp(fg, cfg.blobs.connectivity);
 props = regionprops(cc, 'Area', 'BoundingBox', 'Centroid');
 
 area = reshape([props.Area], [], 1);
-keep = area >= minArea;
+if cfg.morphology.distance_scaling && ~isempty(props)
+    s = distanceScale(roi);
+    cy = reshape(arrayfun(@(p) p.Centroid(2), props), [], 1);
+    rows = min(max(round(cy), 1), size(fg, 1));
+    keep = area >= max(MIN_BLOB_PX, minArea * s(rows) .^ 2);
+else
+    keep = area >= minArea;
+end
 
 fg = false(size(fg));
 fg(vertcat(cc.PixelIdxList{keep})) = true;
