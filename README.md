@@ -38,12 +38,21 @@ a 34-minute motorway clip, moderate traffic, asphalt, steady camera):
 | Road area | both carriageways, all lanes, median left out |
 | Growth into weaker pixels | on, 4 px |
 | Cancel camera shake (`preprocess.stabilize`) | off (steady camera) |
-| LOW up to / HIGH from | 14% / 24% |
-| Smoothed occupancy measured before the wider road area (median / p90 / max) | 16.9 / 19.8 / 22.4% |
+| LOW up to / HIGH from | 11.5% / 17% |
+| Smoothing window / minimum time between label changes / hysteresis | 15 s / 5 s / 1.5 |
 
-It also uses opening by reconstruction, `alpha_fg` 0.002, perspective weighting,
-minimum blob 0.0003 and hysteresis 1.5. The thresholds are judged by eye from these
-levels (the clip should read MEDIUM most of the time); tune them on labelled windows.
+It also uses opening by reconstruction, `alpha_fg` 0.002, perspective weighting and
+minimum blob 0.0003. The density settings come from an offline evaluation of the whole
+34 minutes (the last 8 s, a black end card that reads up to 63%, left out): smoothed
+occupancy 10th / 25th / 50th / 75th / 90th percentile 9.2 / 11.0 / 13.1 / 16.0 / 19.0%,
+max 31%. The earlier 14% / 24% with 5 s smoothing had been judged on the first 3
+minutes, the busiest part: over the whole clip they gave LOW 58%, MEDIUM 41%, HIGH 2%
+and about 3.4 label changes a minute. Simulating the backend's classifier on the
+logged occupancy, the new values give LOW 21%, MEDIUM 66%, HIGH 13% and about 1.5
+changes a minute (the queue at 2 min and the busy stretch at 34 min read HIGH, the
+light traffic at 13 min MEDIUM). They are chosen from the spread of occupancy, not
+from labels; confirm them with labelled windows and the Evaluation sweep. When the
+Live Monitor loops this video, the end card gives a short false HIGH every 34 minutes.
 3. **Analysis**: pick any run (newest first; earlier runs are archived in
    `shared/runs/`) to see its duration, mean and peak occupancy, time per class, the
    occupancy chart over the LOW / MEDIUM / HIGH bands, and download its CSV.
