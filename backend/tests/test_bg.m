@@ -176,6 +176,25 @@ tc.verifyEqual(bg.rgb, repmat(single(101), h, w, 3), 'AbsTol', single(1e-4));
 tc.verifyEqual(state.bg.lastAlpha, cfg.background.alpha);
 end
 
+function testAlphaZeroKeepsBackgroundFixed(tc)
+% alpha = 0 (with alpha_slow = 0) is the fixed median background used in
+% the SPEC 10 ablation: nothing is ever blended in.
+p = [tempname(tc.TestData.tmp) '.json'];
+fid = fopen(p, 'w'); fwrite(fid, '{"background":{"alpha":0,"alpha_slow":0}}'); fclose(fid);
+cfg = loadConfig(p);                          % accepted by the validation
+tc.verifyEqual(cfg.background.alpha, 0);
+h = 50; w = 60;
+state = initState(cfg, true(h, w));
+bg0 = flatBg(h, w, 100);
+bg = bg0;
+for occS = [0 90]
+    [bg, state] = updateBackground(bg, repmat(uint8(200), h, w), repmat(uint8(200), h, w, 3), ...
+        false(h, w), occS, state, cfg);
+end
+tc.verifyEqual(bg.gray, bg0.gray);
+tc.verifyEqual(bg.rgb, bg0.rgb);
+end
+
 function testForegroundAndRingAreNotUpdated(tc)
 cfg = makeCfg(tc, tc.TestData.levels, false, 3);
 h = 60; w = 60;

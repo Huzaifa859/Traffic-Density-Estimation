@@ -176,3 +176,28 @@ tc.verifyGreaterThan(min(t.occupancy_smooth), 0);
 tc.verifyFalse(isfile(fullfile(tc.TestData.dir, 'status.json')), 'no status written');
 tc.verifyFalse(isfile(fullfile(tc.TestData.dir, 'annotated.jpg')), 'no images written');
 end
+
+% ======================================================== runAblation
+function testAblationRunsEveryVariant(tc)
+out = fullfile(tc.TestData.dir, 'ablation');
+runAblation(tc.TestData.video, writeCfg(tc), out);
+names = {'full', 'no_contrast', 'no_shadow', 'fixed_background', 'no_smoothing'};
+meta = jsondecode(fileread(fullfile(out, 'ablation.json')));
+tc.verifyEqual({meta.variants.name}, names);
+prog = jsondecode(fileread(fullfile(out, 'progress.json')));
+tc.verifyEqual([prog.done prog.total], [5 5]);
+cfgs = struct();
+for i = 1:numel(names)
+    d = fullfile(out, names{i});
+    t = readtable(fullfile(d, 'eval.csv'), 'TextType', 'string');
+    tc.verifyEqual(t.t_s', 0:7, names{i});
+    cfgs.(names{i}) = loadConfig(fullfile(d, 'config.json'));   % valid config
+end
+tc.verifyEqual(cfgs.full.preprocess.contrast, 'adapthisteq');
+tc.verifyEqual(cfgs.no_contrast.preprocess.contrast, 'none');
+tc.verifyFalse(cfgs.no_shadow.foreground.shadow_suppression);
+tc.verifyEqual([cfgs.fixed_background.background.alpha, cfgs.fixed_background.background.alpha_slow, ...
+    cfgs.fixed_background.background.alpha_fg], [0 0 0]);
+tc.verifyEqual(cfgs.no_smoothing.density.smooth_window_s, 0.001);
+tc.verifyEqual(cfgs.no_smoothing.roi, cfgs.full.roi, 'everything else unchanged');
+end

@@ -130,5 +130,38 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(p["label"].tolist(), ["LOW", "LOW", "LOW"])
 
 
+
+class AblationTableTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.dir = Path(tempfile.mkdtemp())
+        good = preds([5] * 10 + [20] * 5 + [40] * 5)           # matches the labels below
+        flat = preds([20] * 20)                                  # always MEDIUM
+        good.to_csv(self.dir / "full.csv", index=False)
+        flat.to_csv(self.dir / "flat.csv", index=False)
+        self.variants = [
+            {"name": "full", "description": "All stages", "data": self.dir / "full.csv"},
+            {"name": "no_shadow", "description": "No shadow suppression", "data": self.dir / "flat.csv"},
+            {"name": "no_smoothing", "description": "Not finished", "data": None},
+        ]
+        self.gt = gt([(0, 5, "LOW"), (5, 10, "LOW"), (10, 15, "MEDIUM"), (15, 20, "HIGH")])
+
+    def test_statistics_without_labels(self):
+        t = M.ablation_table(self.variants, None, 15, 30)
+        self.assertEqual(list(t["variant"]), ["All stages", "No shadow suppression"], "unfinished skipped")
+        self.assertEqual(t.loc[0, "LOW (% of time)"], 50.0)
+        self.assertEqual(t.loc[1, "MEDIUM (% of time)"], 100.0)
+        self.assertEqual(t.loc[1, "label changes / min"], 0.0)
+        self.assertNotIn("accuracy (%)", t.columns)
+
+    def test_accuracy_with_labels(self):
+        t = M.ablation_table(self.variants, self.gt, 15, 30)
+        self.assertEqual(t.loc[0, "accuracy (%)"], 100.0)
+        self.assertEqual(t.loc[1, "accuracy (%)"], 25.0)
+        self.assertIn("best sweep accuracy (%)", t.columns)
+        self.assertEqual(t.loc[0, "best sweep accuracy (%)"], 100.0)
+
+
 if __name__ == "__main__":
     unittest.main()

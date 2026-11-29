@@ -212,3 +212,29 @@ def list_videos(folder: Path = VIDEOS) -> list[Path]:
     if not Path(folder).is_dir():
         return []
     return sorted(p for p in Path(folder).iterdir() if p.suffix.lower() in exts)
+
+
+def list_ablations(shared: Path = SHARED) -> list[dict]:
+    """Ablation runs (backend/runAblation), newest first.
+
+    Each item: name, path, video, progress ({"done", "total", "current"}),
+    variants (list of {"name", "description", "data"}) where data is the
+    variant's eval.csv path or None while it has not finished.
+    """
+    found = []
+    folders = (Path(shared) / "runs").glob("ablation_*")
+    for folder in sorted(folders, key=lambda f: f.name[-15:], reverse=True):   # ..._YYYYMMDD_HHMMSS
+        meta = read_json(folder / "ablation.json")
+        if not folder.is_dir() or not meta:
+            continue
+        variants = meta.get("variants") or []
+        if isinstance(variants, dict):              # MATLAB encodes a 1-element array as an object
+            variants = [variants]
+        items = []
+        for v in variants:
+            csv = folder / str(v.get("name", "")) / "eval.csv"
+            items.append({"name": v.get("name", ""), "description": v.get("description", ""),
+                          "data": csv if csv.is_file() else None})
+        found.append({"name": folder.name, "path": folder, "video": meta.get("video", ""),
+                      "progress": read_json(folder / "progress.json") or {}, "variants": items})
+    return found

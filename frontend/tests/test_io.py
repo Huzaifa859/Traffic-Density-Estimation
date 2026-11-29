@@ -91,5 +91,29 @@ class IoTest(unittest.TestCase):
         self.assertEqual(io.list_videos(self.shared / "missing"), [])
 
 
+    def test_list_ablations(self):
+        run = io.RUNS / "ablation_clip_20261129_120000"
+        (run / "full").mkdir(parents=True)
+        (run / "full" / "eval.csv").write_text("t_s,occupancy_smooth,label\n0,5,LOW\n", encoding="utf-8")
+        (run / "ablation.json").write_text(json.dumps({"video": "data/videos/clip.mp4", "variants": [
+            {"name": "full", "description": "All stages"},
+            {"name": "no_shadow", "description": "No shadow suppression"}]}), encoding="utf-8")
+        (run / "progress.json").write_text(json.dumps({"done": 1, "total": 2, "current": "no_shadow"}),
+                                           encoding="utf-8")
+        single = io.RUNS / "ablation_other_20261129_110000"     # MATLAB writes a 1-element list as an object
+        single.mkdir(parents=True)
+        (single / "ablation.json").write_text(json.dumps({"video": "x.mp4", "variants":
+                                                          {"name": "full", "description": "All"}}), encoding="utf-8")
+        (io.RUNS / "ablation_broken_20261129_100000").mkdir(parents=True)    # no ablation.json: skipped
+        found = io.list_ablations()
+        self.assertEqual([r["name"] for r in found], [run.name, single.name], "newest first")
+        self.assertEqual(found[0]["progress"]["done"], 1)
+        self.assertEqual([v["data"] is not None for v in found[0]["variants"]], [True, False])
+        self.assertEqual(len(found[1]["variants"]), 1)
+        self.assertFalse(any(r["path"].name.startswith("ablation_") for r in io.list_runs()),
+                         "ablation folders are not listed as runs")
+        shutil.rmtree(run); shutil.rmtree(single); shutil.rmtree(io.RUNS / "ablation_broken_20261129_100000")
+
+
 if __name__ == "__main__":
     unittest.main()

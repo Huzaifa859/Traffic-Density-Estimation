@@ -1,22 +1,152 @@
 # Real-Time Traffic Density Estimation
 
-MATLAB (Image Processing Toolbox) backend, Python + Streamlit frontend. The full
-specification is [docs/SPEC.md](docs/SPEC.md). Setup and demo instructions are
-written in milestone M8.
+A fixed camera looks along a road. For every frame the app measures **road occupancy**,
+the share of the marked road area covered by moving vehicles, and labels the traffic
+**LOW**, **MEDIUM** or **HIGH**. It works on recorded video and on live streams
+(including a phone used as an IP camera). All image processing is in MATLAB (Image
+Processing Toolbox only); the user interface is a Python + Streamlit web app. The full
+specification is [docs/SPEC.md](docs/SPEC.md).
 
-## Running the app
+![Live Monitor](docs/screenshots/live_monitor.png)
 
-Double-click `run.bat`, or from the repository root:
+## Getting started on a new machine
+
+### 1. What you need
+
+| | Notes |
+|---|---|
+| Windows 10 or 11 | The scripts and paths assume Windows. |
+| MATLAB R2019a or newer, with the **Image Processing Toolbox** | A desktop installation with an active licence: the app starts MATLAB with `matlab -batch`, which MATLAB Online cannot do. No other toolbox is used. |
+| Python 3.10 or newer (developed on 3.13) | From python.org. Tick **"Add python.exe to PATH"** in the installer. |
+| Git (optional) | Only to clone the repository; downloading the ZIP from GitHub also works. |
+| A traffic video | A fixed camera looking along a road, in daylight. MP4 or AVI. |
+
+Check MATLAB from a Command Prompt or PowerShell window:
 
 ```
+matlab -batch "disp(version)"
+```
+
+If that prints a version, MATLAB is on PATH. If Windows says `matlab` is not
+recognised, that is fine too: step 3 tells the app where it is.
+
+### 2. Get the code
+
+```
+git clone https://github.com/Huzaifa859/Traffic-Density-Estimation.git
+cd Traffic-Density-Estimation
+```
+
+### 3. Tell the app where MATLAB is (only if step 1 did not find it)
+
+The app looks for MATLAB in this order: `matlab_exe` in `frontend/settings.toml`, then
+`matlab` on PATH, then `C:\Program Files\MATLAB\R*\bin\matlab.exe` (the newest
+release). With a standard installation nothing needs to be set. Otherwise open
+`frontend/settings.toml` and set the full path, in single quotes:
+
+```
+matlab_exe = 'D:\MATLAB\R2024b\bin\matlab.exe'
+```
+
+### 4. Add a video
+
+Copy one or more video files into `data/videos/`. Videos are never committed to git,
+so a fresh clone has none. The best footage is taken from a footbridge or a high floor
+with a tripod, looking along the road 30 to 60 degrees downward, 720p, in daylight,
+without the camera moving (SPEC section 8).
+
+### 5. Start the app
+
+Double-click **`run.bat`** in the project folder. The first time, it creates a Python
+virtual environment in `.venv` and installs the packages from `requirements.txt`, which
+takes a few minutes; later starts take seconds. The app then opens in your browser at
+<http://localhost:8501>. Keep the `run.bat` window open while you use the app; closing
+it stops the app.
+
+Starting by hand instead:
+
+```
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\streamlit run frontend/app.py
 ```
 
-1. **Setup**: choose a video from `data/videos`, click the corners of the road area on
-   the first frame (Undo / Clear / Reset to saved), adjust parameters, **Save**.
-2. **Live Monitor**: pick the **Video** to run (any file in `data/videos`), **Start**
-   (MATLAB takes 10 to 30 s to start, then builds the background), watch the panels,
-   label and chart, **Stop** when done.
+### 6. First run
+
+1. **Setup**: choose **Video file** and your video. Click the corners of the road area
+   on the frame, in order (at least 3 points; the polygon closes by itself). Leave out
+   areas that are not road, such as verges, a central reservation or a lamp post. The
+   parameters below are grouped by pipeline stage, and each has a help tooltip; the
+   defaults are a reasonable start. Press **Save**. Each video keeps its own road area
+   and settings.
+
+   ![Setup](docs/screenshots/setup.png)
+
+2. **Live Monitor**: press **Start**. MATLAB takes 10 to 30 s to start, then spends
+   about 25 s of video learning the empty road (the background), and the panels start
+   updating: the frame with detections (red) and the road area (yellow), the background
+   model, the foreground mask and the preprocessed frame, the LOW / MEDIUM / HIGH label,
+   occupancy, FPS, and a chart of the last few minutes against the two thresholds.
+   **Stop** ends the run; **Recalibrate** relearns the background (for example after
+   the light changes). The **Video** picker above the buttons switches video quickly.
+
+3. **Analysis**: pick any run (the newest is selected; older runs are archived in
+   `shared/runs/`) for its duration, mean and peak occupancy, the time spent in each
+   class, the occupancy chart over the class bands, and a CSV download.
+
+   ![Analysis](docs/screenshots/analysis.png)
+
+4. **Evaluation**: scores an offline evaluation of a clip (the whole clip, processed
+   faster than real time) against labelled windows (see "Ground-truth labels" below):
+   accuracy, per-class precision and recall, a confusion matrix, and a threshold sweep
+   showing which LOW / HIGH thresholds fit the labels best. Its **Ablation** tab runs
+   the same clip with each processing stage switched off, for the comparison table in
+   SPEC section 10.
+
+   ![Evaluation](docs/screenshots/evaluation.png)
+
+Thresholds: what counts as LOW, MEDIUM or HIGH depends on the camera (how much road is
+visible, perspective, number of lanes), so tune **LOW up to** and **HIGH from** in
+Setup > Density classification for each video, ideally with the Evaluation page's
+threshold sweep on labelled windows.
+
+### 7. A phone as the live camera
+
+1. Install **IP Webcam** (by Pavel Khlebovich) from the Google Play store on an
+   Android phone.
+2. Put the phone and the laptop on the same network: the same Wi-Fi, or connect the
+   laptop to the phone's hotspot. Public or university Wi-Fi often stops devices from
+   reaching each other; a phone hotspot avoids that.
+3. In IP Webcam set **Video resolution** to 1280x720 (under Video preferences), then
+   tap **Start server**. The phone shows an address such as `http://192.168.1.20:8080`.
+4. Check it on the laptop: open that address in a browser; the IP Webcam page should
+   load. The stream the app needs is that address followed by `/video`, for example
+   `http://192.168.1.20:8080/video`.
+5. Mount the phone on a tripod in landscape, looking along the road (see step 4),
+   plugged into a power bank, and leave it still: the camera must not move.
+6. In **Setup** choose **Phone IP camera (IP Webcam app)**, paste the `/video` URL,
+   press **Grab snapshot**, draw the road area on the snapshot and **Save**.
+7. On the **Live Monitor** press **Start**. The app starts the frame grabber first
+   (it waits up to 20 s for the first frame), then MATLAB. If the stream drops, the
+   ingest status shows *Reconnecting* and the run carries on when the phone is back.
+
+Demo fallback: **Video file as a simulated live stream** plays a recorded clip through
+the same live path in real time, so live mode can be shown without any network.
+
+### 8. Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| "MATLAB was not found" | Set `matlab_exe` in `frontend/settings.toml` (step 3). |
+| The Live Monitor stays on "starting" for a long time | The first MATLAB start after booting can take up to a minute. If the run fails, the page shows MATLAB's last error lines. |
+| "Backend not responding" | MATLAB has not written its status for over 5 s, usually because the computer is overloaded. Stop and start again. |
+| Low FPS | Run on mains power: Windows throttles the CPU on battery (on the development laptop the rate fell from 18 to under 6 fps at low battery). Close other heavy programs. The target is at least 5 fps. |
+| Many false detections on the road surface | Draw the road area more tightly and check that the camera does not move. For a swaying camera try Setup > Preprocessing > **Cancel camera shake**. Press **Recalibrate** after a sudden lighting change. |
+| The phone stream does not connect | Same network? Does `http://<phone-ip>:8080` open in the laptop's browser? Try the phone's hotspot instead of public Wi-Fi. Allow Python through the Windows firewall if asked. |
+| A banner about processes from an earlier session | The app was closed while MATLAB or the grabber was still running. **Keep watching** takes them over; **Stop them** ends them. |
+| The browser shows "This site can't be reached" | `run.bat` is not running or stopped with an error (read its window), or port 8501 is used by another Streamlit app. |
+
+## Using the app
 
 **Each video keeps its own road area and detection settings.** What works depends on
 the camera view (road surface, shadows, camera sway, how large vehicles look), so when
@@ -53,12 +183,6 @@ changes a minute (the queue at 2 min and the busy stretch at 34 min read HIGH, t
 light traffic at 13 min MEDIUM). They are chosen from the spread of occupancy, not
 from labels; confirm them with labelled windows and the Evaluation sweep. When the
 Live Monitor loops this video, the end card gives a short false HIGH every 34 minutes.
-3. **Analysis**: pick any run (newest first; earlier runs are archived in
-   `shared/runs/`) to see its duration, mean and peak occupancy, time per class, the
-   occupancy chart over the LOW / MEDIUM / HIGH bands, and download its CSV.
-4. **Evaluation**: run an offline evaluation of a clip (or pick an earlier result),
-   choose its ground-truth labels, and get accuracy, per-class precision and recall, a
-   confusion matrix and a threshold sweep.
 
 ### Ground-truth labels (for the Evaluation page)
 
@@ -125,17 +249,24 @@ matlab -batch "addpath('backend'); trafficBackend('shared/config.json')"
 ```
 
 Stop it by writing the word `stop` to `shared/command.txt` (`recalibrate` rebuilds the
-background). Measure end-to-end FPS over a whole clip (runs in a temp folder; use a
-short clip, since a full pass over the 34-minute test video takes a long time):
+background). Measure end-to-end FPS (runs in a temp folder; the optional third
+argument stops it after that many seconds, useful for long videos; run on mains power):
 
 ```
-matlab -batch "addpath('backend'); benchmarkFps('data/videos/your_clip.mp4', 'shared/config.json')"
+matlab -batch "addpath('backend'); benchmarkFps('data/videos/your_clip.mp4', 'shared/config.json', 180)"
 ```
 
 Batch evaluation output (one row per second of video):
 
 ```
 matlab -batch "addpath('backend'); evaluateOffline('data/videos/your_clip.mp4', 'shared/config.json', 'eval.csv')"
+```
+
+Ablation (SPEC 10; the Evaluation page's Ablation tab runs the same and builds the
+table): one offline evaluation per variant into `out/<variant>/eval.csv`:
+
+```
+matlab -batch "addpath('backend'); runAblation('data/videos/your_clip.mp4', 'shared/config.json', 'out')"
 ```
 
 Unit and integration tests (prints a per-file summary; exits with a non-zero code if
@@ -493,7 +624,19 @@ mid-run, a missing video, `run.bat`). Fixes from that pass:
 - Setup has a **Discard changes** button.
 - The app listens on localhost only (it was reachable from the local network).
 
-### Performance (earlier test clip, 1280x720 at 30 fps, 640 px processing, frame_step 2)
+### Performance
+
+**Current settings, motorway video** (854x480 at 25 fps, 640 px processing,
+frame_step 2, so real time needs 12.5 processed frames per second; growth, opening by
+reconstruction and perspective weighting on): `benchmarkFps` over 3 minutes on mains
+power gave **mean 13.2 fps, median 13.1, minimum 8.3**, no second below 5 fps, while a
+Live Monitor run on the same machine was using the CPU at the same time. With nothing
+else running, the Live Monitor's own history showed 16 to 19 fps (a 60 s benchmark:
+mean 18.1). On battery at low charge the same run fell below 6 fps: Windows throttles
+the CPU, so measure and demo on mains power.
+
+**Earlier test clip** (1280x720 at 30 fps, 640 px processing, frame_step 2, before the
+detection extensions):
 
 Measured end to end (decode, processing, writing all outputs) on the development
 laptop: **mean 7.9 fps, median 6.5, minimum 5.4** over a 150 s run (no second below
@@ -588,6 +731,21 @@ would need a new config field) and `adapthisteq` (SPEC 5.4 allows falling back t
   first 150 s a truck in the right outer lane and a dark car in the left one are now
   detected, occupancy is unchanged (21.0% to 20.7% after 60 s, the outer lanes add to
   both sides of the ratio) and nothing on the shoulders is detected.
+- **Ablation runner (SPEC 10).** `backend/runAblation.m` runs `evaluateOffline` on one
+  clip five times: as configured, without contrast enhancement (`contrast = none`),
+  without shadow suppression, with a fixed median background (`alpha`, `alpha_slow`
+  and `alpha_fg` all 0; the automatic rebuild after a lighting jump still applies), and
+  without temporal smoothing (`smooth_window_s` 0.001 s, so occS is the current
+  frame's occupancy; hysteresis and the minimum time between label changes stay).
+  Each variant's config and `eval.csv` go into a sub-folder of
+  `shared/runs/ablation_<clip>_<time>/`, with `progress.json` for the UI. The
+  Evaluation page's Ablation tab starts it (it shares the offline evaluation's job
+  slot, so only one MATLAB job runs at a time) and builds the table: mean occupancy,
+  time per label and label changes per minute for each variant, plus, with a
+  ground-truth file, accuracy with the run's thresholds and the best accuracy of the
+  threshold sweep (switching a stage off shifts occupancy, so fixed thresholds alone
+  would understate it). To allow the fixed background, `background.alpha` may now be 0
+  (it had to be above 0); the default is unchanged.
 - **Remaining limitations:** after a (re)build of the background on a swaying camera,
   lane markings are slightly smeared in the median background until `alpha_fg` fades
   them. White and silver vehicles on a bright concrete road differ from the road by

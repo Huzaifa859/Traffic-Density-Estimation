@@ -211,3 +211,40 @@ def summarize(df: pd.DataFrame, time_col: str) -> dict:
     occ = df["occupancy_smooth"].astype(float)
     return {"rows": int(len(df)), "duration_s": duration, "mean_occupancy": float(occ.mean()),
             "peak_occupancy": float(occ.max()), "share": share}
+
+
+# --------------------------------------------------------------- ablation
+def label_changes_per_min(pred: pd.DataFrame) -> float:
+    lab = pred["label"].to_numpy()
+    minutes = len(pred) / 60
+    return float((lab[1:] != lab[:-1]).sum() / minutes) if minutes > 0 else float("nan")
+
+
+def ablation_table(variants: list[dict], gt: pd.DataFrame | None, low: float, high: float) -> pd.DataFrame:
+    """One row per finished ablation variant (SPEC 10 ablation table).
+
+    variants: dicts with name, description and data (eval.csv path or None).
+    Always: mean occupancy, share of time per label and label changes per
+    minute. With ground truth also: accuracy as logged (thresholds of the
+    run), and the best accuracy of the threshold sweep with its thresholds,
+    because switching a stage off moves occupancy, so fixed thresholds alone
+    would understate a variant.
+    """
+    rows = []
+    for v in variants:
+        if v.get("data") is None:
+            continue
+        pred = read_predictions(v["data"])
+        share = pred["label"].value_counts(normalize=True)
+        row = {"variant": v["description"] or v["name"],
+               "mean occupancy (%)": round(float(pred["occupancy_smooth"].mean()), 1),
+               **{f"{lab} (% of time)": round(float(share.get(lab, 0)) * 100, 1) for lab in LABELS},
+               "label changes / min": round(label_changes_per_min(pred), 2)}
+        if gt is not None:
+            s = score(window_table(pred, gt, low, high))
+            sweep = threshold_sweep(pred, gt)
+            row["accuracy (%)"] = round(s.accuracy * 100, 1)
+            row["best sweep accuracy (%)"] = round(float(sweep.iloc[0].accuracy) * 100, 1)
+            row["at low_max / high_min"] = f"{sweep.iloc[0].low_max:g} / {sweep.iloc[0].high_min:g}"
+        rows.append(row)
+    return pd.DataFrame(rows)

@@ -286,6 +286,31 @@ class AnalysisEvaluationPagesTest(unittest.TestCase):
         self.assertIn("Current thresholds (plain)", metrics)
         self.assertGreaterEqual(len(at.dataframe), 2, "per-class table and sweep table")
 
+    def test_ablation_tab_table(self):
+        abl = io.RUNS / "ablation_evalclip_20261129_120000"
+        variants = [("full", "All stages as configured"), ("no_shadow", "No shadow suppression")]
+        for name, _ in variants:
+            (abl / name).mkdir(parents=True)
+        occ = [5] * 10 + [20] * 5 + [40] * 5
+        labs = ["LOW"] * 10 + ["MEDIUM"] * 5 + ["HIGH"] * 5
+        (abl / "full" / "eval.csv").write_text("t_s,occupancy_smooth,label\n" + "".join(
+            f"{t},{o},{l}\n" for t, (o, l) in enumerate(zip(occ, labs))), encoding="utf-8")
+        (abl / "no_shadow" / "eval.csv").write_text("t_s,occupancy_smooth,label\n" + "".join(
+            f"{t},20,MEDIUM\n" for t in range(20)), encoding="utf-8")
+        (abl / "config.json").write_text(json.dumps(C.defaults()), encoding="utf-8")
+        (abl / "ablation.json").write_text(json.dumps({"video": "data/videos/evalclip.mp4", "variants": [
+            {"name": n, "description": d} for n, d in variants]}), encoding="utf-8")
+        (abl / "progress.json").write_text('{"done": 2, "total": 2, "current": ""}', encoding="utf-8")
+        at = AppTest.from_file(EVALUATION, default_timeout=60).run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertEqual(at.selectbox(key="abl_gt").value.name, "evalclip.csv", "labels matched by clip name")
+        table = at.tabs[1].dataframe[0].value                  # the Ablation tab
+        self.assertEqual(list(table["variant"]), ["All stages as configured", "No shadow suppression"])
+        self.assertEqual(list(table["accuracy (%)"]), [100.0, 25.0])
+        at.selectbox(key="abl_gt").select_index(0).run()        # "None"
+        self.assertFalse(at.exception, at.exception)
+        self.assertNotIn("accuracy (%)", at.tabs[1].dataframe[0].value.columns)
+
     def test_evaluation_rejects_bad_labels(self):
         (TEST_ROOT / "data" / "groundtruth" / "evalclip.csv").write_text("start_s,end_s,label\n0,5,JAM\n",
                                                                          encoding="utf-8")

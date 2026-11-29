@@ -136,7 +136,8 @@ numField(cfg, 'preprocess.stabilize_max_px', 'integer', true, 'min', 1, 'max', 1
 % background
 numField(cfg, 'background.bootstrap_frames', 'integer', true, 'min', 1);
 numField(cfg, 'background.bootstrap_interval_s', 'min', 0);
-a = numField(cfg, 'background.alpha', 'min', 0, 'minOpen', true, 'max', 1);
+% alpha = 0 is allowed: a fixed median background, for the SPEC 10 ablation (README)
+a = numField(cfg, 'background.alpha', 'min', 0, 'max', 1);
 as = numField(cfg, 'background.alpha_slow', 'min', 0, 'max', 1);
 if as > a
     cfgError('badValue', 'background.alpha_slow', ...

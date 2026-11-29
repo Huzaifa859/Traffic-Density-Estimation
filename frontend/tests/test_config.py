@@ -53,7 +53,7 @@ class DefaultsTest(unittest.TestCase):
         r = {(p.section, p.key): p for p in C.PARAMS}
         self.assertGreaterEqual(r["proc", "width"].lo, 32)
         self.assertGreaterEqual(r["proc", "frame_step"].lo, 1)
-        self.assertGreater(r["background", "alpha"].lo, 0)
+        self.assertGreaterEqual(r["background", "alpha"].lo, 0)     # 0 = fixed background (ablation)
         self.assertGreater(r["background", "reset_roi_frac"].lo, 0)
         self.assertGreater(r["density", "smooth_window_s"].lo, 0)
         self.assertGreater(r["output", "history_every_s"].lo, 0)

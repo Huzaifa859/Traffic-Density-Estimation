@@ -93,7 +93,7 @@ def _tail(path: Path, n: int) -> str:
 # start time), so a restarted Streamlit server can find ones still running
 # (SPEC 7.2). The start time guards against Windows reusing a pid.
 REGISTRY_PATH = io.SHARED / "processes.json"
-KIND_LABELS = {"backend": "MATLAB backend", "grabber": "live grabber", "eval": "offline evaluation"}
+KIND_LABELS = {"backend": "MATLAB backend", "grabber": "live grabber", "eval": "offline evaluation or ablation"}
 _WIN_EPOCH_OFFSET_S = 11644473600          # FILETIME counts from 1601-01-01
 
 
@@ -411,8 +411,23 @@ class ProcessManager:
         to the video, so no stream URL is stored) and meta.json; MATLAB writes
         eval.csv there when it finishes. Returns the run folder.
         """
+        return self._start_job("eval", "offline evaluation", video, cfg,
+                               lambda v, d: f"evaluateOffline('{v}', '{d}/config.json', '{d}/eval.csv')")
+
+    def start_ablation(self, video: str, cfg: dict) -> Path:
+        """Run backend/runAblation (SPEC 10 ablation) on a video with the given settings.
+
+        Creates shared/runs/ablation_<clip>_<time>/ with the base config.json
+        and meta.json; MATLAB adds one sub-folder per variant (config.json,
+        eval.csv), ablation.json and progress.json. It uses the same job slot
+        as an offline evaluation, so only one of them runs at a time.
+        """
+        return self._start_job("ablation", "ablation", video, cfg,
+                               lambda v, d: f"runAblation('{v}', '{d}/config.json', '{d}')")
+
+    def _start_job(self, prefix: str, kind: str, video: str, cfg: dict, matlab_call) -> Path:
         if self.eval_running():
-            raise RuntimeError("An evaluation is already running.")
+            raise RuntimeError("An evaluation or ablation is already running.")
         exe = self.matlab_exe or find_matlab()
         if not exe:
             raise RuntimeError("MATLAB was not found. Set matlab_exe in frontend/settings.toml.")
@@ -421,16 +436,15 @@ class ProcessManager:
         if not video_path.is_file():
             raise FileNotFoundError(f"Video file not found: {video_path}")
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        run_dir = io.RUNS / f"eval_{re.sub(r'[^A-Za-z0-9_-]', '_', video_path.stem)}_{stamp}"
+        run_dir = io.RUNS / f"{prefix}_{re.sub(r'[^A-Za-z0-9_-]', '_', video_path.stem)}_{stamp}"
         run_dir.mkdir(parents=True)
         run_cfg = {s: dict(v) for s, v in cfg.items()}
         run_cfg["source"] = {"mode": "file", "path": str(video), "loop": False}
         (run_dir / "config.json").write_text(json.dumps(run_cfg, indent=2), encoding="utf-8")
         (run_dir / "meta.json").write_text(json.dumps(
-            {"kind": "offline evaluation", "video": str(video), "started": stamp}), encoding="utf-8")
+            {"kind": kind, "video": str(video), "started": stamp}), encoding="utf-8")
         q = lambda p: str(p).replace("'", "''")           # MATLAB single-quoted string
-        command = (f"addpath('backend'); evaluateOffline('{q(video_path)}', "
-                   f"'{q(run_dir / 'config.json')}', '{q(run_dir / 'eval.csv')}')")
+        command = "addpath('backend'); " + matlab_call(q(video_path), q(run_dir.as_posix()))
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self._close(self._eval_logs)
         out = open(LOG_DIR / "eval_stdout.txt", "w", encoding="utf-8")
@@ -442,6 +456,18 @@ class ProcessManager:
         self.eval_started = time.time()
         _register("eval", self.eval_proc, dir=str(run_dir))
         return run_dir
+
+    def eval_is_ablation(self) -> bool:
+        return self.eval_dir is not None and self.eval_dir.name.startswith("ablation_")
+
+    def eval_succeeded(self) -> bool:
+        """The finished job wrote its result (eval.csv, or every ablation variant)."""
+        if self.eval_dir is None:
+            return False
+        if self.eval_is_ablation():
+            prog = io.read_json(self.eval_dir / "progress.json") or {}
+            return bool(prog.get("total")) and prog.get("done") == prog.get("total")
+        return (self.eval_dir / "eval.csv").is_file()
 
     def cancel_eval(self) -> None:
         if self.eval_running():

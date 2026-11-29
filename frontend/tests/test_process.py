@@ -71,6 +71,30 @@ class ProcessManagerTest(unittest.TestCase):
         self.assertIn("fake stderr line", self.pm.stderr_tail())
         self.assertEqual(self.pm.stop(), "clean")
 
+    def test_start_ablation_uses_the_evaluation_slot(self):
+        video = io.ROOT / "data" / "videos" / "abl clip.mp4"
+        video.write_bytes(b"fake")
+        cfg = json.loads(json.dumps(__import__("lib.config", fromlist=["x"]).defaults()))
+        run_dir = self.pm.start_ablation("data/videos/abl clip.mp4", cfg)
+        try:
+            self.assertTrue(run_dir.name.startswith("ablation_abl_clip_"))
+            self.assertTrue(self.pm.eval_running())
+            self.assertTrue(self.pm.eval_is_ablation())
+            self.assertEqual(json.loads((run_dir / "meta.json").read_text())["kind"], "ablation")
+            self.assertEqual(json.loads((run_dir / "config.json").read_text())["source"]["loop"], False)
+            with self.assertRaises(RuntimeError):
+                self.pm.start_eval("data/videos/abl clip.mp4", cfg)
+            time.sleep(0.5)
+            out = (process.LOG_DIR / "eval_stdout.txt").read_text(encoding="utf-8")
+            self.assertIn("runAblation(", out)
+            self.assertFalse(self.pm.eval_succeeded(), "no progress.json yet")
+            (run_dir / "progress.json").write_text('{"done": 5, "total": 5, "current": ""}')
+            self.assertTrue(self.pm.eval_succeeded())
+        finally:
+            self.pm.cancel_eval()
+            video.unlink()
+        self.assertFalse(self.pm.eval_running())
+
     def test_clean_stop(self):
         self.pm.start()
         self.assertTrue(self.wait_state("running"))
