@@ -8,6 +8,9 @@ function [bg, state, r] = processFrame(frame, bg, roi, state, cfg, tNow, tMedia)
 %   on the source's own clock, video time for a file: vehicle tracking uses
 %   it so speeds stay right when frames are processed slower than real time.
 %
+%   With cfg.foreground.model = 'color' (extension) vehicleMask makes the mask
+%   from the plain color difference instead of detectForeground and cleanMask.
+%
 %   With cfg.foreground.shadow_regions (extension) shadows are found as
 %   whole regions (shadowRegions) and large ones are kept out of the mask
 %   after cleanMask, which would otherwise fill them back in.
@@ -35,15 +38,19 @@ state = watchCameraMove(state, stab, cfg, tNow);
 prevFg = [];
 if isfield(state, 'prevFg'), prevFg = state.prevFg; end
 [g, rgb, gain] = compensateGain(g, rgb, bg, roi, prevFg, cfg);   % no-op unless preprocess.gain_compensation
-[fg, fgInfo] = detectForeground(g, rgb, bg, roi, cfg);
-keepOut = [];
-if cfg.foreground.shadow_suppression && cfg.foreground.shadow_regions
-    [shadow, keepOut] = shadowRegions(fgInfo.fgRaw, fgInfo.shadow, rgb, bg, state, cfg);
-    fg = fgInfo.fgRaw & ~shadow;
-end
-fg = cleanMask(fg, cfg, roi, state);
-if ~isempty(keepOut)
-    fg = fg & ~keepOut;            % cleanup must not fill large shadows back in
+if strcmp(cfg.foreground.model, 'color')
+    [fg, fgInfo] = vehicleMask(rgb, bg, roi, state, cfg);
+else
+    [fg, fgInfo] = detectForeground(g, rgb, bg, roi, cfg);
+    keepOut = [];
+    if cfg.foreground.shadow_suppression && cfg.foreground.shadow_regions
+        [shadow, keepOut] = shadowRegions(fgInfo.fgRaw, fgInfo.shadow, rgb, bg, state, cfg);
+        fg = fgInfo.fgRaw & ~shadow;
+    end
+    fg = cleanMask(fg, cfg, roi, state);
+    if ~isempty(keepOut)
+        fg = fg & ~keepOut;        % cleanup must not fill large shadows back in
+    end
 end
 [fg, blobs] = filterBlobs(fg, roi, cfg, state.scale);
 traffic = [];

@@ -31,7 +31,7 @@ DEFAULTS: dict = {
     "foreground": {"thresh_floor": 25, "use_otsu": True,
                    "shadow_suppression": True, "shadow_v_lo": 0.4, "shadow_v_hi": 0.95,
                    "shadow_hs_tol": 0.1, "hysteresis_threshold": False,
-                   "hysteresis_max_px": 4, "model": "global", "sigma_k": 4, "adaptive_floor": 12,
+                   "hysteresis_max_px": 4, "model": "global", "color_thresh": 12, "sigma_k": 4, "adaptive_floor": 12,
                    "edge_cue": False, "edge_thresh": 25, "shadow_regions": False},
     "morphology": {"open_radius": 2, "close_radius": 5, "fill_holes": True, "reconstruct_open": False,
                    "distance_scaling": False},
@@ -75,6 +75,7 @@ EXTENSIONS = {("preprocess", "stabilize"): False,
               ("foreground", "hysteresis_threshold"): False,
               ("foreground", "hysteresis_max_px"): 4,
               ("foreground", "model"): "global",
+              ("foreground", "color_thresh"): 12,
               ("foreground", "sigma_k"): 4,
               ("foreground", "adaptive_floor"): 12,
               ("foreground", "edge_cue"): False,
@@ -135,10 +136,15 @@ PARAMS: tuple[Param, ...] = (
           help="Live Monitor playback controls: after a jump in the video longer than this, the background "
                "is learned again (about 25 s of video), because the light may have changed. Shorter jumps "
                "keep it; it adapts within seconds."),
-    Param("foreground", "model", "Threshold model", "choice", choices=("global", "adaptive"),
-          help="Global = SPEC: one threshold for the whole road (Otsu with a floor). Adaptive: every pixel "
-               "gets its own threshold from how much it varies when no vehicle is there, so dark cars on "
-               "steady asphalt show up while flickering edges stay quiet."),
+    Param("foreground", "model", "Detection method", "choice", choices=("global", "adaptive", "color"),
+          help="Color: compares the plain colors with the empty road, tells shadows and sunlight from vehicles, "
+               "and fills in each vehicle's outline. Finds dark vehicles whole and marks the least road; the "
+               "shadow, growth and Otsu settings below do not apply. Global = SPEC: one threshold on the "
+               "contrast-enhanced gray image (Otsu with a floor). Adaptive: the same, but every pixel gets its "
+               "own threshold from how much it varies when no vehicle is there."),
+    Param("foreground", "color_thresh", "Color: smallest change (0-255)", "int", 4, 60, 1,
+          help="How far a color must be from the empty road's to count as changed. Lower finds fainter "
+               "vehicles and more noise."),
     Param("foreground", "sigma_k", "Adaptive: threshold in noise units", "float", 1, 10, 0.5,
           help="A pixel is foreground when it differs from the background by more than this many times its own "
                "noise. Lower finds fainter vehicles and more noise."),

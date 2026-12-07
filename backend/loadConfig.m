@@ -59,7 +59,8 @@ d.foreground = struct('thresh_floor', 25, 'use_otsu', true, ...
     'shadow_hs_tol', 0.1, ...
     'hysteresis_threshold', false, ...   % extension (README); false = SPEC behaviour
     'hysteresis_max_px', 4, ...          % growth limit for the extension; 0 = unlimited
-    'model', 'global', ...               % extension (README): 'global' = SPEC 5, or 'adaptive'
+    'model', 'global', ...               % extension (README): 'global' = SPEC 5, 'adaptive' or 'color'
+    'color_thresh', 12, ...              % color: smallest change of a color channel (vehicleMask)
     'sigma_k', 4, ...                    % adaptive: threshold = sigma_k * per-pixel noise
     'adaptive_floor', 12, ...            % adaptive: lowest threshold (gray levels)
     'edge_cue', false, ...               % extension (README); false = SPEC behaviour
@@ -197,7 +198,8 @@ if lo >= hi
         'must be smaller than foreground.shadow_v_hi (%g), got %g', hi, lo);
 end
 numField(cfg, 'foreground.shadow_hs_tol', 'min', 0, 'max', 1);
-cfg.foreground.model = strField(cfg, 'foreground.model', {'global', 'adaptive'});
+cfg.foreground.model = strField(cfg, 'foreground.model', {'global', 'adaptive', 'color'});
+numField(cfg, 'foreground.color_thresh', 'min', 1, 'max', 255);
 numField(cfg, 'foreground.sigma_k', 'min', 0.5, 'max', 20);
 numField(cfg, 'foreground.adaptive_floor', 'min', 0, 'max', 255);
 boolField(cfg, 'foreground.edge_cue');

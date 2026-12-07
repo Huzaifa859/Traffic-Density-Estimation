@@ -924,7 +924,8 @@ Four extensions, all off by default, and one measured decision followed.
   correlation 0.95), but the masks at the truck frames (1:52, 5:56) show why: dark
   vehicles become hollow outlines or disappear (the dark van beside the blue truck,
   much of the truck itself). CLAHE costs time but recovers dark vehicles on dark
-  asphalt; the lower occupancy without it is lost vehicles, not removed halos.
+  asphalt; the lower occupancy without it is lost vehicles, not removed halos. (This holds
+  for the `global` method; the later `color` method does without it.)
 
 The same 7 minutes (1:00-8:00) with the motorway settings:
 
@@ -1092,6 +1093,69 @@ part of its lower edge where it touches its own shadow, and shadows on the grass
 stay (grass in shade changes hue), so keep the road area on the asphalt. With it on,
 check the LOW / HIGH limits again; occupancy reads lower.
 
+### Color detection (`foreground.model = "color"`)
+
+The mask above still missed parts of vehicles (dark sides, bumpers, wheels, the whole
+side of a blue truck) and marked pieces of empty road. Two causes, measured on the
+motorway video:
+
+- **The contrast enhancement.** CLAHE works tile by tile on every frame, so a vehicle
+  also changes the enhanced road around it. On empty road the enhanced gray image
+  differs from the background by up to 24-44 levels (99.9th percentile), the plain colors
+  by 12-23, while vehicles differ by 61 and 44 (typical). The threshold needed to hide the
+  road noise (Otsu picks 42-53) then misses dark vehicles.
+- **The shadow tests.** They accept anything from 0.4 to 0.95 of the road's brightness and
+  roughly its color, which fits a bumper, a wheel or the side of a black car as well as
+  a shadow. And the rule that keeps dark parts with vehicle pixels above and below also
+  painted vertical strips of shadow.
+
+`vehicleMask` replaces `detectForeground`, `shadowRegions` and `cleanMask` when
+Setup > Foreground and shadows > "Detection method" is `color` (default `global`, the
+SPEC's method). It compares plain colors, in four steps:
+
+1. **Difference.** A pixel has changed when a color channel is more than `color_thresh`
+   (12) outside the range of the background's 3x3 neighbourhood, so a lane line moved a
+   pixel by camera sway is not a change.
+2. **Light.** A change is only light (shadow or sun) when the pixel keeps the road's color
+   (color distortion below 5%, Horprasert et al. 1999; below 8% if brightness varies little
+   around it), or when brightness hardly varies around it: shadows are even, vehicles have
+   windows, lamps and edges.
+3. **Shape.** Opening by reconstruction, a closing that only passes through changed pixels
+   (so road between two cars stays out), then the convex hull of every part that nearly
+   fills it already. The hull brings back bumpers, dark sides and windows; the shadow
+   beside the vehicle lies outside it. A window cut off by the edge of the picture counts
+   as a hole.
+4. **Even regions.** A region that is evenly brighter or darker is a patch of light.
+
+![Old mask (left) and color detection (right)](docs/screenshots/mask_before_after.jpg)
+
+Checked against vehicles outlined by hand, pixel by pixel (rows above 165 of 360, where
+vehicles are a few pixels tall, left out; one pixel along each outline not counted). All
+ten frames come from runs over the whole video:
+
+| | Old mask | Color |
+|---|---|---|
+| Vehicle area missed | 18.4% | **2.2%** |
+| Vehicles less than 80% covered | 34 of 91 | **5 of 91** |
+| False road, in % of the vehicle area | 6.7% | **4.9%** |
+| ... of it more than 3 px from any vehicle | 4.6% | **1.6%** |
+| ... of it more than 8 px from any vehicle | 2.6% | **0.2%** |
+
+Seven of the ten also helped choose the settings (with six others). The last three did
+not: 21.2% missed against 1.3% (3.7% before the step for windows at the edge of the
+picture, which was added after seeing them), and false road 3.5% against 4.1%. So the new
+mask draws slightly generous outlines but hardly any red patches on open road.
+
+Agreement with the labels (408 windows) at the same limits, 11.5 / 17, rises from 47% to
+57%, because occupancy rises (mean 12.2% to 14.3%). Always answering MEDIUM also
+scores 57%, so this is no reason to trust the labels more. One frame takes about 33 ms
+against 34 ms, and 28 ms with the contrast step off, which the color method does not use.
+
+What it does not do: a large, evenly colored part of a vehicle about as bright as the road
+(a plain gray truck back, a dark roof) can stay unmarked if it is open to the edge of the
+road area; two vehicles that touch may share one outline, with some road between them;
+and a strip of the dark contact shadow under a vehicle is marked.
+
 ### Known limitations (to check on real footage)
 
 - **Camera sway makes thin static objects look like foreground, and the error locks
@@ -1128,4 +1192,5 @@ check the LOW / HIGH limits again; occupancy reads lower.
   usually keep occupancy below that, but this needs checking on heavy-traffic footage.
 - **`adapthisteq` is local and content-dependent.** A vehicle entering a tile changes
   the enhanced road values around it, which can add false foreground next to
-  vehicles. This is part of the contrast ablation.
+  vehicles. This is part of the contrast ablation. The `color` detection method does
+  not use it.
