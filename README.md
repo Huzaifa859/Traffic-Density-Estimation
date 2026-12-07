@@ -753,8 +753,23 @@ reconstruction and perspective weighting on): `benchmarkFps` over 3 minutes on m
 power gave **mean 13.2 fps, median 13.1, minimum 8.3**, no second below 5 fps, while a
 Live Monitor run on the same machine was using the CPU at the same time. With nothing
 else running, the Live Monitor's own history showed 16 to 19 fps (a 60 s benchmark:
-mean 18.1). On battery at low charge the same run fell below 6 fps: Windows throttles
-the CPU, so measure and demo on mains power.
+mean 18.1).
+
+**On battery** a Live Monitor run fell to about 3-7 fps. The cause is Windows power
+throttling (EcoQoS): on battery, Windows 11 runs programs without a window in an
+efficiency mode, and MATLAB is started with `-batch`, so it has none. Opting the running
+MATLAB process out took the same run from 3.5 to about 10.5 fps. The app now does that
+for every MATLAB it starts (`frontend/lib/power.py`: live runs, evaluations and runs it
+reattaches to); it changes only those processes and nothing on mains power. Battery still
+costs clock speed, so plug in for demos.
+
+**Images at display rate.** Writing four JPEGs per frame cost about 38 ms of an 88 ms
+frame, while the web app reads them at most every 0.15 s. `writeOutputs` now writes
+annotated.jpg at most every 0.15 s and the mask, background and processed images every
+0.5 s; the first frame, a frame shown while paused, and the last frame of a run write all
+four, and status.json is still written every frame. `cleanMask` applies each distance-
+scaled radius to its own band of rows (checked to give identical masks). Together, on
+battery and with another run using the CPU, the full loop went from 11.4 to about 16 fps.
 
 **Earlier test clip** (1280x720 at 30 fps, 640 px processing, frame_step 2, before the
 detection extensions):
@@ -773,10 +788,9 @@ change any result were applied after profiling:
   MATLAB's bundled Java runtime, ~2.5 ms per file against ~6 ms for `movefile`. It
   falls back to `movefile` when MATLAB runs without Java.
 
-If more speed is needed, the biggest remaining costs are the JPEG writes (the UI only
-refreshes every 0.5 s, so images could be written less often than every frame; this
-would need a new config field) and `adapthisteq` (SPEC 5.4 allows falling back to
-`imadjust_fixed`).
+If more speed is needed, the remaining cost is spread over `cleanMask`, the shadow
+regions and `adapthisteq` (about 10 ms each; SPEC 5.4 allows falling back to
+`imadjust_fixed`), or process every 3rd frame (`proc.frame_step`).
 
 ### Detection improvements after M7
 

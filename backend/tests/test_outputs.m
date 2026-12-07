@@ -121,6 +121,35 @@ m = imread(fullfile(tc.TestData.dir, 'mask.jpg')) > 127;
 tc.verifyEqual(m, r.fg);
 end
 
+function testImagesAreWrittenAtDisplayRate(tc)
+% The app reads the images every 0.15 s and shows the side panels small:
+% annotated.jpg at most every 0.15 s, the other three every 0.5 s, all four
+% for a frame with info.force. status.json still follows every frame.
+cfg = makeCfg(tc, struct('jpeg_quality', 100));
+[r, bg, roi] = sampleFrame();
+empty = r; empty.fg = false(size(r.fg));
+state = initState(cfg, roi);
+img = @(name) double(imread(fullfile(tc.TestData.dir, name)));
+tinted = @() img('annotated.jpg');
+state = writeOutputs(tc.TestData.dir, r, bg, roi, makeInfo(1, 0), state, cfg);
+state = writeOutputs(tc.TestData.dir, empty, bg, roi, makeInfo(2, 0.05), state, cfg);
+a = tinted();
+tc.verifyEqual(squeeze(a(30, 35, :))', [162 60 60], 'AbsTol', 4, '0.05 s: nothing rewritten');
+tc.verifyTrue(any(img('mask.jpg') > 127, 'all'));
+s = jsondecode(fileread(fullfile(tc.TestData.dir, 'status.json')));
+tc.verifyEqual(s.frame_idx, 2, 'status every frame');
+state = writeOutputs(tc.TestData.dir, empty, bg, roi, makeInfo(3, 0.2), state, cfg);
+a = tinted();
+tc.verifyEqual(squeeze(a(30, 35, :))', [100 100 100], 'AbsTol', 4, '0.2 s: annotated rewritten');
+tc.verifyTrue(any(img('mask.jpg') > 127, 'all'), '0.2 s: side panels not yet');
+state = writeOutputs(tc.TestData.dir, empty, bg, roi, makeInfo(4, 0.6), state, cfg);
+tc.verifyFalse(any(img('mask.jpg') > 127, 'all'), '0.6 s: side panels rewritten');
+info = makeInfo(5, 0.61);
+info.force = true;
+writeOutputs(tc.TestData.dir, r, bg, roi, info, state, cfg);
+tc.verifyTrue(any(img('mask.jpg') > 127, 'all'), 'a forced frame writes all four');
+end
+
 function testStatusDuringRunning(tc)
 cfg = makeCfg(tc);
 [r, bg, roi] = sampleFrame();

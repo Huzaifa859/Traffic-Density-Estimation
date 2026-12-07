@@ -17,6 +17,11 @@ function state = writeOutputs(sharedDir, r, bg, roi, info, state, cfg)
 %     mask.jpg        final foreground mask (white on black)
 %     background.jpg  background model, color
 %     processed.jpg   preprocessed grayscale frame
+%   Writing the images costs more than any processing step, and the app
+%   reads them at most every 0.15 s, so annotated.jpg is written at most
+%   every MAIN_EVERY_S and the other three at most every SIDE_EVERY_S. The
+%   first frame, and one with info.force (a single frame shown while the
+%   run is paused), writes all four.
 %   status.json gets state=running with this frame's values.
 %   If an image cannot be replaced because the UI is reading it at that
 %   moment (Windows locks an open file; atomicMove retries a few times),
@@ -30,12 +35,25 @@ function state = writeOutputs(sharedDir, r, bg, roi, info, state, cfg)
 %   The SPEC lists writeOutputs(...) without fixing its arguments; this
 %   signature passes the per-frame results as one struct.
 
+% Display rates, not tunables: the web app polls every 0.15 s and shows the
+% side panels small.
+MAIN_EVERY_S = 0.15;
+SIDE_EVERY_S = 0.5;
+
 q = cfg.output.jpeg_quality;
 if ~isequal(size(state.out.roiEdge), size(roi))
     error('traffic:outputs:staleState', 'state.out.roiEdge does not match the ROI size. Rebuild state.');
 end
 overlay = ~isfield(info, 'overlay') || info.overlay;
 skipped = 0;
+force = isfield(info, 'force') && info.force;
+if ~isfield(state.out, 'lastMainT')       % state from before these fields
+    state.out.lastMainT = -Inf;
+    state.out.lastSideT = -Inf;
+end
+% small tolerance: frame times land just under the interval now and then
+writeMain = force || info.tNow - state.out.lastMainT >= MAIN_EVERY_S - 0.01;
+writeSide = force || info.tNow - state.out.lastSideT >= SIDE_EVERY_S - 0.01;
 marks = struct('line', [], 'boxes', zeros(0, 4), 'counted', false(0, 1));
 if isfield(r, 'traffic') && ~isempty(r.traffic) && isfield(state, 'trk')
     marks.line = state.trk.lineMask;
@@ -44,14 +62,20 @@ if isfield(r, 'traffic') && ~isempty(r.traffic) && isfield(state, 'trk')
         marks.counted = [r.traffic.tracks.counted]';
     end
 end
-skipped = skipped + skipIfLocked(@() writeAnnotated(sharedDir, r.rgb, r.fg, state.out.roiEdge, overlay, q, marks), ...
-    fullfile(sharedDir, 'annotated.jpg'));
-skipped = skipped + skipIfLocked(@() writeJpeg(uint8(r.fg) * 255, fullfile(sharedDir, 'mask.jpg'), q), ...
-    fullfile(sharedDir, 'mask.jpg'));
-skipped = skipped + skipIfLocked(@() writeJpeg(uint8(bg.rgb), fullfile(sharedDir, 'background.jpg'), q), ...
-    fullfile(sharedDir, 'background.jpg'));
-skipped = skipped + skipIfLocked(@() writeJpeg(r.g, fullfile(sharedDir, 'processed.jpg'), q), ...
-    fullfile(sharedDir, 'processed.jpg'));
+if writeMain
+    skipped = skipped + skipIfLocked(@() writeAnnotated(sharedDir, r.rgb, r.fg, state.out.roiEdge, overlay, q, marks), ...
+        fullfile(sharedDir, 'annotated.jpg'));
+    state.out.lastMainT = info.tNow;
+end
+if writeSide
+    skipped = skipped + skipIfLocked(@() writeJpeg(uint8(r.fg) * 255, fullfile(sharedDir, 'mask.jpg'), q), ...
+        fullfile(sharedDir, 'mask.jpg'));
+    skipped = skipped + skipIfLocked(@() writeJpeg(uint8(bg.rgb), fullfile(sharedDir, 'background.jpg'), q), ...
+        fullfile(sharedDir, 'background.jpg'));
+    skipped = skipped + skipIfLocked(@() writeJpeg(r.g, fullfile(sharedDir, 'processed.jpg'), q), ...
+        fullfile(sharedDir, 'processed.jpg'));
+    state.out.lastSideT = info.tNow;
+end
 state.out.skippedWrites = state.out.skippedWrites + skipped;
 
 message = '';

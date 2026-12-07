@@ -64,6 +64,8 @@ function state = initState(cfg, roi)
 %     out.lastHistoryT   time (s) of the last history.csv row
 %     out.roiEdge        boundarymask(roi), the yellow outline in annotated.jpg
 %     out.skippedWrites  images skipped because a reader held the file
+%     out.lastMainT      time (s) annotated.jpg was last written
+%     out.lastSideT      time (s) mask, background and processed.jpg were
 
 % SPEC 5.3 fixes this radius (strel('disk',3)); it is not in config.json.
 BG_UPDATE_DILATE_RADIUS = 3;
@@ -147,7 +149,7 @@ end
 state.trk = initTracker(cfg, roi, state.ground);
 
 state.out = struct('historyStarted', false, 'lastHistoryT', -Inf, 'roiEdge', boundarymask(roi), ...
-    'skippedWrites', 0);
+    'skippedWrites', 0, 'lastMainT', -Inf, 'lastSideT', -Inf);
 end
 
 function s = calibratedScale(g, roi)

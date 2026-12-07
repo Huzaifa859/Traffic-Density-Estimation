@@ -18,7 +18,7 @@ import tomllib
 from collections import deque
 from pathlib import Path
 
-from . import io
+from . import io, power
 
 SETTINGS_PATH = Path(__file__).resolve().parents[1] / "settings.toml"
 LOG_DIR = io.SHARED / "logs"
@@ -219,6 +219,8 @@ class ProcessManager:
         """Keep the leftover processes and manage them as if this server had started them."""
         for kind, info in self.leftovers.items():
             p = AdoptedProcess(int(info["pid"]), info["start"])
+            if kind in ("backend", "eval"):
+                power.keep_full_speed(p.pid)
             if kind == "backend":
                 self.proc = p
             elif kind == "grabber":
@@ -266,6 +268,7 @@ class ProcessManager:
             [exe, "-batch", BACKEND_COMMAND],
             cwd=str(io.ROOT), stdout=out, stderr=err, stdin=subprocess.DEVNULL,
             creationflags=self._flags())
+        power.keep_full_speed(self.proc.pid)      # battery: Windows would slow windowless MATLAB down
         self.started_at = time.time()
         _register("backend", self.proc)
 
@@ -469,6 +472,7 @@ class ProcessManager:
         self._eval_logs = [out, err]
         self.eval_proc = subprocess.Popen([exe, "-batch", command], cwd=str(io.ROOT), stdout=out,
                                           stderr=err, stdin=subprocess.DEVNULL, creationflags=self._flags())
+        power.keep_full_speed(self.eval_proc.pid)
         self.eval_dir = run_dir
         self.eval_started = time.time()
         _register("eval", self.eval_proc, dir=str(run_dir))

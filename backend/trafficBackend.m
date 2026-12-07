@@ -93,6 +93,7 @@ try
     stepOnce = false;       % process one frame while paused (after a seek)
     overlay = true;         % annotated.jpg with detections and ROI outline
     lastR = [];             % last processFrame result, to redraw annotated.jpg
+    lastOut = [];           % last frame written (r, info), for the images it skipped
     lastPauseBeat = -Inf;
     while true
         [cmd, arg] = readAndClearCommand(sharedDir);
@@ -104,6 +105,7 @@ try
             case 'pause'
                 paused = true;
                 lastPauseBeat = -Inf;
+                state = flushImages(sharedDir, lastOut, bg, roi, state, cfg);
             case 'resume'
                 paused = false;
                 frameTimes = zeros(0, 1);          % FPS restarts after the pause
@@ -187,12 +189,13 @@ try
 
         frameIdx = frameIdx + 1;
         [fps, frameTimes] = recentFps(frameTimes, toc(runClock));
+        showOnce = stepOnce;               % paused: this frame must reach every panel
         if stepOnce
             fps = 0;                       % a single frame shown while paused
             stepOnce = false;
             lastPauseBeat = -Inf;          % say "paused" again right away
         end
-        info = struct('runId', runId, 'frameIdx', frameIdx, 'fps', fps, 'tNow', tNow, ...
+        info = struct('runId', runId, 'frameIdx', frameIdx, 'fps', fps, 'tNow', tNow, 'force', showOnce, ...
             'message', firstNonEmpty(watch.message, notice), 'overlay', overlay);
         [videoT, videoDuration] = videoPosition(src);
         if ~isnan(videoT)
@@ -200,12 +203,14 @@ try
             info.videoDuration = videoDuration;
         end
         state = writeOutputs(sharedDir, r, bg, roi, info, state, cfg);
+        lastOut = struct('r', r, 'info', info);
         lastValues = struct('frame_idx', frameIdx, 'occupancy_raw', r.occ, ...
             'occupancy_smooth', r.occS, 'label', r.label, 'blob_count', r.blobs.count, ...
             'bg_age_s', posixtime(datetime('now')) - bg.builtAt, 'progress', 1, ...
             'video_t', videoT, 'video_duration', videoDuration, 'overlay', overlay, ...
             'zones', {zoneCells(r)}, 'traffic', trafficStatus(r, size(r.fg)));
     end
+    flushImages(sharedDir, lastOut, bg, roi, state, cfg);
     writeStatus(sharedDir, runId, finalState, lastValues);
 catch e
     if strcmp(e.identifier, 'traffic:stopRequested')
@@ -220,6 +225,19 @@ catch e
     end
     rethrow(e);
 end
+end
+
+% -------------------------------------------------------------------------
+function state = flushImages(sharedDir, last, bg, roi, state, cfg)
+% writeOutputs writes the images at the app's display rate. When the run is
+% paused or ends, write the last frame's images it skipped, so every panel
+% shows the same, final frame.
+if isempty(last) || ~isequal(size(last.r.fg), size(state.out.roiEdge)) ...
+        || (state.out.lastMainT >= last.info.tNow && state.out.lastSideT >= last.info.tNow)
+    return
+end
+last.info.force = true;
+state = writeOutputs(sharedDir, last.r, bg, roi, last.info, state, cfg);
 end
 
 % -------------------------------------------------------------------------

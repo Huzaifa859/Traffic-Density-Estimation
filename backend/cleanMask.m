@@ -69,11 +69,19 @@ end
 
 function out = banded(fg, radii, disks, op)
 % Apply op with disk radii(row) to every row; radius 0 leaves rows unchanged.
+% Each radius only needs its own band of rows, plus a margin further than
+% the operation can reach (opening and closing are two passes of the disk,
+% which is at most 2k+1 rows tall), so the result is the same as on the
+% whole frame for a fraction of the work.
 out = fg;
+h = size(fg, 1);
 for k = reshape(unique(radii(radii > 0)), 1, [])
-    rows = radii == k;
-    part = op(fg, disks{k});
-    out(rows, :) = part(rows, :);
+    rows = find(radii == k);
+    margin = 2 * (2 * k + 1);
+    r0 = max(1, rows(1) - margin);
+    r1 = min(h, rows(end) + margin);
+    part = op(fg(r0:r1, :), disks{k});
+    out(rows, :) = part(rows - r0 + 1, :);
 end
 end
 

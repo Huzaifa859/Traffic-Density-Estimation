@@ -92,3 +92,42 @@ roi = trapezoid();
 state = initState(makeCfg(tc, false), roi);
 tc.verifyError(@() cleanMask(false(200, 300), makeCfg(tc, true), roi, state), 'traffic:mask:staleState');
 end
+
+function testBandedCleaningMatchesWholeFrameOperations(tc)
+% cleanMask works on each distance band with a margin; the result must be
+% exactly that of applying every radius to the whole frame.
+cfg = makeCfg(tc, true);
+roi = trapezoid();
+[h, w] = size(roi);
+rng(11);
+for k = 0:5
+    cfg.morphology.reconstruct_open = mod(k, 2) == 1;      % both opening variants
+    state = initState(cfg, roi);
+    tc.verifyGreaterThan(numel(unique(state.se.closeRadii(state.se.closeRadii > 0))), 2, 'several bands to test');
+    field = imgaussfilt(rand(h, w), 1.5);
+    fg = field > quantile(field(roi), 1 - [0.05 0.2 0.4] * [k < 2; k == 2 || k == 3; k > 3]) & roi;
+    fg(round(h * 0.6):round(h * 0.6) + 10, round(w * 0.3):round(w * 0.45)) = true;
+    fg = fg & roi;
+    want = wholeFrame(fg, state.se.openRadii, state.se.disks, @imopen);
+    want = imreconstructIf(cfg, want, fg);
+    want = wholeFrame(want, state.se.closeRadii, state.se.disks, @imclose);
+    if cfg.morphology.fill_holes, want = imfill(want, 'holes'); end
+    want = want & roi;
+    tc.verifyEqual(cleanMask(fg, cfg, roi, state), want);
+end
+end
+
+function out = wholeFrame(fg, radii, disks, op)
+out = fg;
+for k = reshape(unique(radii(radii > 0)), 1, [])
+    part = op(fg, disks{k});
+    out(radii == k, :) = part(radii == k, :);
+end
+end
+
+function out = imreconstructIf(cfg, opened, fg)
+out = opened;
+if cfg.morphology.reconstruct_open
+    out = imreconstruct(opened, fg);
+end
+end
